@@ -1,0 +1,24 @@
+[tasks]
+bmc
+prove
+
+[options]
+prove: mode prove
+bmc: mode bmc
+depth 20
+
+[engines]
+smtbmc z3
+
+[script]
+read -formal ms32_isa_pkg.sv
+read -formal ms32_clic.sv
+read -formal nucleus_interconnect.sv
+read -formal nucleus_clic_interconnect_formal.sv
+prep -top nucleus_clic_interconnect_formal
+
+[files]
+rtl/include/ms32_isa_pkg.sv
+rtl/core/ms32_clic.sv
+rtl/bus/nucleus_interconnect.sv
+formal/nucleus_clic_interconnect_formal.sv

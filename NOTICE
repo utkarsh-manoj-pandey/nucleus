@@ -1,0 +1,16 @@
+Nucleus 32-bit CPU SoC (Manuscript-32 Hardware Reference Implementation)
+Copyright 2026 Utkarsh & Nucleus SoC Contributors
+
+This hardware project implements the Manuscript-32 (MS32) Instruction Set
+Architecture (ISA_ID = 0x4D530100) as a single-chip System-on-Chip designed
+for FPGA portability (Wishbone B4 / AXI4-Lite) and primary dual-board
+bring-up on 2 x Sipeed Tang Primer 25K Dock (Gowin GW5A-LV25MG121).
+
+Generated ISA contract headers in rtl/include/ and sw/include/ are derived
+from the Manuscript ISA specification (/home/utkarsh/manuscript) and are
+licensed under the Apache License, Version 2.0 (Apache-2.0), which is fully
+compatible with this repository's Solderpad Hardware License v2.1 (SHL-2.1).
+
+Sister ecosystem repositories:
+- Manuscript-32 ISA & Toolchain (/home/utkarsh/manuscript): Apache-2.0
+- Plasma Real-Time Operating System (/home/utkarsh/plasma): Apache-2.0

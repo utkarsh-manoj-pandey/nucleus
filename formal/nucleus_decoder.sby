@@ -1,0 +1,25 @@
+[tasks]
+bmc
+prove
+
+[options]
+prove: mode prove
+bmc: mode bmc
+depth 20
+
+[engines]
+smtbmc z3
+
+[script]
+read -formal ms32_isa_pkg.sv
+read -formal ms32_decoder_ref.sv
+read -formal ms32_mpu.sv
+read -formal ms32_formal_top.sv
+prep -top ms32_formal_top
+
+[files]
+rtl/include/ms32_isa_pkg.sv
+rtl/include/ms32_decoder_ref.sv
+rtl/include/ms32_decoder_sva.svh
+rtl/core/ms32_mpu.sv
+formal/ms32_formal_top.sv

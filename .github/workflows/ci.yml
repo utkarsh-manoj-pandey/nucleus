@@ -1,0 +1,46 @@
+name: Nucleus SoC Verification CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  static-iss-and-hal:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check out companion Manuscript ISA repo if accessible
+        continue-on-error: true
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository_owner }}/manuscript
+          path: manuscript
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install pytest
+        run: pip install pytest
+      - name: Run C99 HAL strict syntax check
+        run: make hal_check
+      - name: Run Nucleus test suite (standalone or linked with Manuscript)
+        run: |
+          if [ -f "manuscript/spec/ms32_isa.json" ]; then
+            MANUSCRIPT_DIR="$PWD/manuscript" pytest -v
+          else
+            NUCLEUS_STANDALONE=1 pytest -v
+          fi
+
+  rtl-sim-and-formal:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Verilator and Icarus Verilog
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y verilator iverilog
+      - name: Run Verilator structural lint on nucleus_soc_top
+        run: make lint
+      - name: Run standalone peripheral verification suite
+        run: make sim_periph

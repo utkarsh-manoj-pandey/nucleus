@@ -1,0 +1,102 @@
+# Build & transient simulation directories
+build/
+out/
+obj_dir/
+work/
+sim_build/
+generated/
+
+# Compiled HDL simulation binaries & waveforms
+*.vvp
+*.vcd
+*.fst
+*.ghw
+*.lxt
+*.lxt2
+*.wlf
+transcript
+vsim.wlf
+*.log
+*.jsonl
+
+# Generated firmware & FPGA memory images (rebuilt cleanly via scripts/sync_manuscript.py)
+*.bin
+*.hex
+*.mem
+*.coe
+*.mif
+*.mi
+*.ms32x
+*.elf
+*.o
+*.a
+*.map
+*.lst
+
+# Gowin EDA / Sipeed Tang Primer 25K synthesis & PnR artifacts
+impl/
+*.fs
+*.bin.gz
+*.gprj.user
+*.gpa
+*.rpt.html
+*.timing.rpt
+*.power.rpt
+*.pin.rpt
+*.posp
+*.vg
+*.vo
+*.sdf
+
+# Xilinx Vivado / Lattice / Intel Quartus / OSS CAD Suite outputs
+*.bit
+*.asc
+*.json.tmp
+*.xpr.user
+*.runs/
+*.cache/
+*.hw/
+*.ip_user_files/
+*.sim/
+*.jou
+*.str
+output_files/
+db/
+incremental_db/
+
+# Formal verification (SymbiYosys)
+*_bmc/
+*_prove/
+*_cover/
+
+# Python artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+.pytest_cache/
+.coverage
+htmlcov/
+.mypy_cache/
+.ruff_cache/
+.venv/
+venv/
+ENV/
+env/
+
+# OS & Editor clutter
+.DS_Store
+Thumbs.db
+*~
+*.swp
+*.swo
+.vscode/
+.idea/
+*.sublime-*
+
+# Local credentials & keys
+.env
+.env.*
+*.pem
+*.key
