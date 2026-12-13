@@ -54,7 +54,7 @@ module periph_sysctrl #(
   logic [31:0] us_div_cnt_q, uptime_us_q, scratch_q;
   logic        wdt_req_d_q;
 
-  assign soft_reset_req_o = (soft_rst_cnt_q != 3'd0) || wdt_reset_req_i;
+  assign soft_reset_req_o = (soft_rst_cnt_q != 3'd0);
 
   always_ff @(posedge clk_i or negedge rst_por_ni) begin
     if (!rst_por_ni) begin
@@ -72,12 +72,13 @@ module periph_sysctrl #(
       rvalid_o    <= req_i;
       wdt_req_d_q <= wdt_reset_req_i;
 
-      if (wdt_reset_req_i && !wdt_req_d_q) begin
-        reset_cause_q <= 2'd2; // Watchdog hardware reset cause (persists across reset pulse)
-      end
-
       if (soft_rst_cnt_q != 3'd0) begin
         soft_rst_cnt_q <= soft_rst_cnt_q - 3'd1;
+      end
+
+      if (wdt_reset_req_i && !wdt_req_d_q) begin
+        reset_cause_q  <= 2'd2; // Watchdog hardware reset cause (persists across reset pulse)
+        soft_rst_cnt_q <= 3'd4; // Clean glitch-free 4-cycle system reset pulse
       end
 
       // Microsecond uptime counter
