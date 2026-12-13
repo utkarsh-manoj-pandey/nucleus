@@ -149,15 +149,15 @@ module tb_periph_suite;
 
     // 1. Verify IEEE 802.3 CRC-32 ("123456789" -> 0xCBF43926)
     mmio_wr(4, 8'h00, 32'hFFFF_FFFF);
-    mmio_wr(4, 8'h08, 32'd"1");
-    mmio_wr(4, 8'h08, 32'd"2");
-    mmio_wr(4, 8'h08, 32'd"3");
-    mmio_wr(4, 8'h08, 32'd"4");
-    mmio_wr(4, 8'h08, 32'd"5");
-    mmio_wr(4, 8'h08, 32'd"6");
-    mmio_wr(4, 8'h08, 32'd"7");
-    mmio_wr(4, 8'h08, 32'd"8");
-    mmio_wr(4, 8'h08, 32'd"9");
+    mmio_wr(4, 8'h08, 32'h0000_0031); // '1'
+    mmio_wr(4, 8'h08, 32'h0000_0032); // '2'
+    mmio_wr(4, 8'h08, 32'h0000_0033); // '3'
+    mmio_wr(4, 8'h08, 32'h0000_0034); // '4'
+    mmio_wr(4, 8'h08, 32'h0000_0035); // '5'
+    mmio_wr(4, 8'h08, 32'h0000_0036); // '6'
+    mmio_wr(4, 8'h08, 32'h0000_0037); // '7'
+    mmio_wr(4, 8'h08, 32'h0000_0038); // '8'
+    mmio_wr(4, 8'h08, 32'h0000_0039); // '9'
     mmio_rd(4, 8'h0C, v);
     if (v !== 32'hCBF4_3926) $fatal(1, "CRC32 mismatch: got 0x%08x", v);
 

@@ -309,8 +309,9 @@ def push_with_gh(
     if wait_ci:
         import time
 
+        head_sha = run(["git", "rev-parse", "HEAD"], capture=True).stdout.strip()
         run_id = ""
-        for _ in range(5):
+        for _ in range(15):
             rid = run(
                 [
                     "gh",
@@ -318,8 +319,8 @@ def push_with_gh(
                     "list",
                     "--repo",
                     target,
-                    "--branch",
-                    branch,
+                    "--commit",
+                    head_sha,
                     "--limit",
                     "1",
                     "--json",
