@@ -53,7 +53,7 @@ module periph_i2c (
   assign i2c_scl_oen_o = !scl_out_q; // 1 = drive low, 0 = release high-Z
   assign i2c_sda_oen_o = !sda_out_q;
 
-  wire _unused_scl_i = i2c_scl_i;
+  wire _unused_scl_i = i2c_scl_i | (|wdata_i[31:16]);
 
   always_ff @(posedge clk_i or negedge rst_ni) begin
     if (!rst_ni) begin

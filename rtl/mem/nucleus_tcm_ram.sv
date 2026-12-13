@@ -40,6 +40,7 @@ module nucleus_tcm_ram #(
   (* ram_style = "block", syn_ramstyle = "block_ram" *)
   logic [31:0] bank0_mem [0:BANK0_WORDS-1];
 
+  wire _unused_tcm_addr = (|a_addr_i[31:17]) | (|a_addr_i[1:0]) | (|b_addr_i[31:17]) | (|b_addr_i[1:0]);
   wire a_sel_b1 = (TCM_KB >= 96) && a_addr_i[16];
   wire b_sel_b1 = (TCM_KB >= 96) && b_addr_i[16];
 

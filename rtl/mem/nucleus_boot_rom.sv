@@ -33,6 +33,7 @@ module nucleus_boot_rom #(
     end
   end
 
+  wire _unused_rom_addr = (|addr_i[31:ADDR_BITS+2]) | (|addr_i[1:0]);
   wire [ADDR_BITS-1:0] word_addr = addr_i[ADDR_BITS+1:2];
 
   always_ff @(posedge clk_i) begin

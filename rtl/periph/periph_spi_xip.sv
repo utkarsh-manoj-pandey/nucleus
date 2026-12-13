@@ -65,9 +65,9 @@ module periph_spi_xip (
   logic [5:0]  bit_cnt_q;
   logic [31:0] shreg_tx_q;
   logic [31:0] shreg_rx_q;
-  logic [1:0]  xip_byte_idx_q;
-  logic [31:0] xip_word_q;
   logic        half_phase_q;
+
+  wire _unused_xip_lo = |xip_addr_i[1:0];
 
   assign xip_gnt_o = (state_q == SPI_IDLE);
 
@@ -100,8 +100,6 @@ module periph_spi_xip (
       bit_cnt_q      <= 6'd0;
       shreg_tx_q     <= 32'd0;
       shreg_rx_q     <= 32'd0;
-      xip_byte_idx_q <= 2'd0;
-      xip_word_q     <= 32'd0;
       half_phase_q   <= 1'b0;
       mmio_rvalid_o  <= 1'b0;
       mmio_rdata_o   <= 32'd0;
@@ -158,8 +156,6 @@ module periph_spi_xip (
               shreg_tx_q     <= {8'h03, xip_addr_i[23:2], 2'b00}; // 0x03 Read + 24-bit word addr
               shreg_rx_q     <= 32'd0;
               bit_cnt_q      <= 6'd31;
-              xip_byte_idx_q <= 2'd0;
-              xip_word_q     <= 32'd0;
               div_cnt_q      <= eff_div;
               sck_q          <= 1'b0;
             end
@@ -208,7 +204,6 @@ module periph_spi_xip (
               if (bit_cnt_q == 6'd0) begin
                 state_q        <= SPI_XIP_DATA;
                 bit_cnt_q      <= 6'd31;
-                xip_byte_idx_q <= 2'd0;
               end else begin
                 bit_cnt_q <= bit_cnt_q - 6'd1;
               end

@@ -93,7 +93,7 @@ module ms32_alu_shift (
   wire [5:0] bf_end      = {1'b0, imm5a_i} + bf_width_p1;
   wire [4:0] bf_msb      = (bf_end > 6'd32) ? 5'd31 : (bf_end[4:0] - 5'd1);
   wire [4:0] bf_lsh      = 5'd31 - bf_msb;
-  wire [5:0] bf_rsh      = {1'b0, bf_lsh} + {1'b0, imm5a_i};
+  wire [4:0] bf_rsh      = bf_lsh + imm5a_i;
   wire [31:0] bf_mask    = (bf_width_p1 == 6'd32) ? 32'hFFFF_FFFF : ((32'd1 << bf_width_p1[4:0]) - 32'd1);
   wire [31:0] bf_shl_tmp = op_a_i << bf_lsh;
 
@@ -160,7 +160,7 @@ module ms32_alu_shift (
           F6_BINVI:  result_o = op_a_i ^ (32'd1 << imm5a_i);
           F6_BEXTI:  result_o = {31'd0, ((op_a_i >> imm5a_i) & 32'd1) != 32'd0};
           F6_BFEXTU: result_o = (op_a_i >> imm5a_i) & bf_mask;
-          F6_BFEXTS: result_o = $unsigned($signed(bf_shl_tmp) >>> bf_rsh[4:0]);
+          F6_BFEXTS: result_o = $unsigned($signed(bf_shl_tmp) >>> bf_rsh);
           default:   result_o = 32'h0000_0000;
         endcase
       end

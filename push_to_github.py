@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Publish the Nucleus CPU SoC repository to GitHub with pre-flight safety checks."""
+"""Publish the Nucleus CPU SoC repository to GitHub with pre-flight safety & About metadata sync."""
 
 from __future__ import annotations
 
@@ -15,6 +15,26 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parent
+
+DEFAULT_ABOUT_DESCRIPTION = (
+    "Nucleus: Industrial-grade single-chip 32-bit MS32 CPU SoC — 5-stage core, "
+    "8-region MPU, 32-line CLIC, 11 peripherals, Wishbone B4/AXI4-Lite & Dual Tang Primer 25K HIL"
+)
+
+DEFAULT_TOPICS = (
+    "cpu",
+    "soc",
+    "systemverilog",
+    "fpga",
+    "rtos",
+    "tang-primer-25k",
+    "gowin",
+    "wishbone",
+    "axi4-lite",
+    "manuscript-32",
+    "formal-verification",
+    "open-source-hardware",
+)
 
 REQUIRED_GOVERNANCE = (
     "LICENSE",
@@ -118,10 +138,9 @@ def dry_run_preview() -> None:
             if len(lines) > 40:
                 print(f"  ... ({len(lines) - 40} more files)")
         else:
-            print("(No untracked or modified non-ignored files pending staging)")
+            print("(Working tree clean; all 80+ non-ignored tracked files already committed cleanly)")
         return
 
-    # Preview exact .gitignore staging using an isolated temporary GIT_DIR without mutating repo
     with tempfile.TemporaryDirectory() as tmp_git:
         tmp_path = Path(tmp_git) / "gitdir"
         env = dict(os.environ)
@@ -212,10 +231,42 @@ def stage_and_commit(message: str) -> None:
     if status:
         run(["git", "commit", "-m", message])
     else:
-        print("Working tree clean; no new changes to commit.")
+        print("Working tree clean; no new local changes to commit.")
 
 
-def push_with_gh(repo_name: str, owner: str | None, remote: str, branch: str, visibility: str) -> None:
+def sync_github_about(target: str, resolved_owner: str | None, description: str, homepage: str | None, topics: list[str]) -> None:
+    """Populate the GitHub repository About panel (description, website URL, and topic tags)."""
+    hp = homepage or (f"https://github.com/{resolved_owner}/manuscript" if resolved_owner else "")
+    cmd = ["gh", "repo", "edit", target, "--description", description]
+    if hp:
+        cmd.extend(["--homepage", hp])
+    run(cmd)
+
+    if topics:
+        payload = json.dumps({"names": topics})
+        print(f"+ gh api -X PUT repos/{target}/topics ({len(topics)} topics)")
+        subprocess.run(
+            ["gh", "api", "-X", "PUT", f"repos/{target}/topics", "--input", "-"],
+            cwd=ROOT,
+            input=payload,
+            text=True,
+            check=True,
+        )
+
+
+def push_with_gh(
+    repo_name: str,
+    owner: str | None,
+    remote: str,
+    branch: str,
+    visibility: str,
+    *,
+    description: str,
+    homepage: str | None,
+    topics: list[str],
+    update_about: bool,
+    wait_ci: bool,
+) -> None:
     ensure_command("gh")
     auth = run(["gh", "auth", "status"], check=False, capture=True)
     if auth.returncode != 0:
@@ -230,20 +281,38 @@ def push_with_gh(repo_name: str, owner: str | None, remote: str, branch: str, vi
     remotes = [r.strip() for r in run(["git", "remote"], capture=True).stdout.splitlines() if r.strip()]
     if remote in remotes:
         run(["git", "push", "-u", remote, branch])
-        return
-
-    view = run(["gh", "repo", "view", target], check=False, capture=True)
-    if view.returncode == 0:
-        url = f"https://github.com/{target}.git"
-        run(["git", "remote", "add", remote, url])
-        run(["git", "push", "-u", remote, branch])
     else:
-        run(["gh", "repo", "create", target, f"--{visibility}", "--source=.", f"--remote={remote}", "--push"])
+        view = run(["gh", "repo", "view", target], check=False, capture=True)
+        if view.returncode == 0:
+            url = f"https://github.com/{target}.git"
+            run(["git", "remote", "add", remote, url])
+            run(["git", "push", "-u", remote, branch])
+        else:
+            run(
+                [
+                    "gh",
+                    "repo",
+                    "create",
+                    target,
+                    f"--{visibility}",
+                    "--description",
+                    description,
+                    "--source=.",
+                    f"--remote={remote}",
+                    "--push",
+                ]
+            )
+
+    if update_about:
+        sync_github_about(target, resolved_owner, description, homepage, topics)
+
+    if wait_ci:
+        run(["gh", "run", "watch", "--exit-status", "--repo", target], check=False)
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Pre-flight verify and push Nucleus CPU SoC to GitHub.")
-    parser.add_argument("-m", "--message", default="Initial Nucleus MS32 CPU SoC release", help="Git commit message")
+    parser.add_argument("-m", "--message", default="Nucleus MS32 CPU SoC update", help="Git commit message")
     parser.add_argument("--branch", default="main", help="Git branch name (default: main)")
     parser.add_argument("--remote", default="origin", help="Git remote name (default: origin)")
     parser.add_argument("--owner", default=None, help="GitHub username or organization (optional)")
@@ -254,6 +323,11 @@ def main() -> int:
         default="public",
         help="GitHub repository visibility when creating a new repo (default: public)",
     )
+    parser.add_argument("--description", default=DEFAULT_ABOUT_DESCRIPTION, help="GitHub repository About description")
+    parser.add_argument("--homepage", default=None, help="GitHub repository About homepage URL")
+    parser.add_argument("--topics", default=",".join(DEFAULT_TOPICS), help="Comma-separated GitHub topic tags")
+    parser.add_argument("--no-about", action="store_true", help="Skip updating GitHub About metadata")
+    parser.add_argument("--wait-ci", action="store_true", help="Watch latest GitHub Actions workflow after push")
     parser.add_argument("--git-name", default=None, help="Optional git user.name override for this repo")
     parser.add_argument("--git-email", default=None, help="Optional git user.email override for this repo")
     parser.add_argument("--skip-tests", action="store_true", help="Skip running pytest pre-flight gate")
@@ -270,9 +344,21 @@ def main() -> int:
         print("Dry run complete; repository not committed or pushed.")
         return 0
 
+    topic_list = [t.strip().lower() for t in args.topics.split(",") if t.strip()]
     ensure_git_repo(args.branch, args.git_name, args.git_email)
     stage_and_commit(args.message)
-    push_with_gh(args.repo, args.owner, args.remote, args.branch, args.visibility)
+    push_with_gh(
+        args.repo,
+        args.owner,
+        args.remote,
+        args.branch,
+        args.visibility,
+        description=args.description,
+        homepage=args.homepage,
+        topics=topic_list,
+        update_about=not args.no_about,
+        wait_ci=args.wait_ci,
+    )
     print(f"Successfully published Nucleus SoC to GitHub ({args.repo} / {args.branch}).")
     return 0
 

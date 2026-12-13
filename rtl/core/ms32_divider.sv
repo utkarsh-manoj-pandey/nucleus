@@ -39,7 +39,7 @@ module ms32_divider (
   logic [31:0] orig_a_q;
   logic [31:0] divisor_q;
   logic [31:0] quot_q;
-  logic [32:0] rem_q;
+  logic [31:0] rem_q;
 
   wire is_signed_in = (funct11_i == F11_DIV) || (funct11_i == F11_REM);
   wire is_rem_in    = (funct11_i == F11_REM) || (funct11_i == F11_REMU);
@@ -64,7 +64,7 @@ module ms32_divider (
       orig_a_q     <= 32'd0;
       divisor_q    <= 32'd0;
       quot_q       <= 32'd0;
-      rem_q        <= 33'd0;
+      rem_q        <= 32'd0;
     end else if (kill_i) begin
       state_q <= DIV_IDLE;
     end else begin
@@ -81,12 +81,12 @@ module ms32_divider (
             orig_a_q     <= op_a_i;
             divisor_q    <= abs_b;
             quot_q       <= abs_a;
-            rem_q        <= 33'd0;
+            rem_q        <= 32'd0;
           end
         end
 
         DIV_RUN: begin
-          rem_q  <= can_sub ? rem_sub : rem_shift;
+          rem_q  <= can_sub ? rem_sub[31:0] : rem_shift[31:0];
           quot_q <= {quot_q[30:0], can_sub};
           if (cnt_q == 5'd0) begin
             state_q <= DIV_DONE;
@@ -118,7 +118,7 @@ module ms32_divider (
       final_rem  = 32'h0000_0000;
     end else begin
       final_quot = quot_neg_q ? (32'd0 - quot_q) : quot_q;
-      final_rem  = rem_neg_q  ? (32'd0 - rem_q[31:0]) : rem_q[31:0];
+      final_rem  = rem_neg_q  ? (32'd0 - rem_q) : rem_q;
     end
     result_o = is_rem_q ? final_rem : final_quot;
   end

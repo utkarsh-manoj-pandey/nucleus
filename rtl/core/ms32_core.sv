@@ -475,9 +475,8 @@ module ms32_core #(
   logic        id_ex_mem_read_q, id_ex_mem_write_q;
   logic [1:0]  id_ex_mem_size_q;
   logic        id_ex_mem_signed_q;
-  logic        id_ex_is_branch_q, id_ex_is_jump_q, id_ex_is_atomic_q;
-  logic        id_ex_is_csr_q, id_ex_is_priv_q, id_ex_is_fpu_q;
-  logic [3:0]  id_ex_exec_unit_q;
+  logic        id_ex_is_branch_q, id_ex_is_atomic_q;
+  logic        id_ex_is_csr_q;
   logic        id_ex_trap_valid_q, id_ex_trap_dbg_q;
   logic [15:0] id_ex_trap_cause_q;
   logic [31:0] id_ex_trap_tval_q;
@@ -532,12 +531,8 @@ module ms32_core #(
       id_ex_mem_size_q   <= 2'd0;
       id_ex_mem_signed_q <= 1'b0;
       id_ex_is_branch_q  <= 1'b0;
-      id_ex_is_jump_q    <= 1'b0;
       id_ex_is_atomic_q  <= 1'b0;
       id_ex_is_csr_q     <= 1'b0;
-      id_ex_is_priv_q    <= 1'b0;
-      id_ex_is_fpu_q     <= 1'b0;
-      id_ex_exec_unit_q  <= 4'd0;
       id_ex_trap_valid_q <= 1'b0;
       id_ex_trap_dbg_q   <= 1'b0;
       id_ex_trap_cause_q <= 16'd0;
@@ -570,12 +565,8 @@ module ms32_core #(
       id_ex_mem_size_q   <= dec_mem_size;
       id_ex_mem_signed_q <= dec_mem_signed;
       id_ex_is_branch_q  <= !id_illegal && dec_is_branch && !id_if_trap_valid;
-      id_ex_is_jump_q    <= !id_illegal && dec_is_jump   && !id_if_trap_valid;
       id_ex_is_atomic_q  <= !id_illegal && dec_is_atomic && !id_if_trap_valid;
       id_ex_is_csr_q     <= !id_illegal && dec_is_csr    && !id_if_trap_valid;
-      id_ex_is_priv_q    <= !id_illegal && dec_is_priv   && !id_if_trap_valid;
-      id_ex_is_fpu_q     <= !id_illegal && dec_is_fpu    && !id_if_trap_valid;
-      id_ex_exec_unit_q  <= dec_exec_unit;
       id_ex_mpu_reg_q    <= id_if_mpu_reg;
 
       if (id_if_trap_valid) begin
@@ -866,7 +857,7 @@ module ms32_core #(
   logic [4:0]  ex_mem_fpu_flags_q;
   logic        ex_mem_mem_read_q, ex_mem_mem_write_q;
   logic [1:0]  ex_mem_mem_size_q;
-  logic        ex_mem_mem_signed_q, ex_mem_is_atomic_q, ex_mem_is_fpu_q;
+  logic        ex_mem_mem_signed_q, ex_mem_is_atomic_q;
   logic        ex_mem_csr_we_q;
   logic [11:0] ex_mem_csr_addr_q;
   logic [31:0] ex_mem_csr_wdata_q;
@@ -877,7 +868,6 @@ module ms32_core #(
   logic [15:0] ex_mem_trap_cause_q;
   logic [31:0] ex_mem_trap_tval_q;
   logic [3:0]  ex_mem_mpu_reg_q;
-  logic [31:0] ex_mem_dbg_a0_q;
 
   wire ex_any_trap = id_ex_trap_valid_q || csr_illegal_trap || csr_priv_trap || ex_is_syscall || ex_is_break;
 
@@ -898,7 +888,6 @@ module ms32_core #(
       ex_mem_mem_size_q   <= 2'd0;
       ex_mem_mem_signed_q <= 1'b0;
       ex_mem_is_atomic_q  <= 1'b0;
-      ex_mem_is_fpu_q     <= 1'b0;
       ex_mem_csr_we_q     <= 1'b0;
       ex_mem_csr_addr_q   <= 12'd0;
       ex_mem_csr_wdata_q  <= 32'd0;
@@ -914,7 +903,6 @@ module ms32_core #(
       ex_mem_trap_cause_q <= 16'd0;
       ex_mem_trap_tval_q  <= 32'd0;
       ex_mem_mpu_reg_q    <= 4'd0;
-      ex_mem_dbg_a0_q     <= 32'd0;
     end else if (wb_redirect) begin
       ex_mem_valid_q <= 1'b0;
     end else if (!mem_stall) begin
@@ -936,7 +924,6 @@ module ms32_core #(
         ex_mem_mem_size_q   <= id_ex_mem_size_q;
         ex_mem_mem_signed_q <= id_ex_mem_signed_q;
         ex_mem_is_atomic_q  <= id_ex_is_atomic_q && !ex_any_trap;
-        ex_mem_is_fpu_q     <= id_ex_is_fpu_q;
         ex_mem_csr_we_q     <= id_ex_is_csr_q && csr_will_write && !ex_any_trap;
         ex_mem_csr_addr_q   <= ex_csr12;
         ex_mem_csr_wdata_q  <= csr_new_val;
@@ -948,9 +935,8 @@ module ms32_core #(
         ex_mem_is_mpuinv_q  <= (ex_opcode == OP_SYS) && (ex_subop4 == SYS4_MPU_INV) && !ex_any_trap;
         ex_mem_is_halt_q    <= (ex_opcode == OP_SYS) && (ex_subop4 == SYS4_HALT)    && !ex_any_trap;
         ex_mem_mpu_reg_q    <= id_ex_mpu_reg_q;
-        ex_mem_dbg_a0_q     <= ex_op_a;
 
-        if (id_ex_trap_valid_q) begin
+        if (id_if_trap_valid) begin
           ex_mem_trap_valid_q <= 1'b1;
           ex_mem_trap_dbg_q   <= id_ex_trap_dbg_q;
           ex_mem_trap_cause_q <= id_ex_trap_cause_q;
@@ -1128,7 +1114,7 @@ module ms32_core #(
   logic [4:0]  mem_wb_fpu_flags_q;
   logic        mem_wb_mem_read_q, mem_wb_mem_write_q, mem_wb_mem_wait_q;
   logic [1:0]  mem_wb_mem_size_q;
-  logic        mem_wb_mem_signed_q, mem_wb_is_atomic_q, mem_wb_is_fpu_q;
+  logic        mem_wb_mem_signed_q;
   logic        mem_wb_is_lr_q, mem_wb_is_sc_q, mem_wb_sc_ok_q, mem_wb_is_amo_q;
   logic [31:0] mem_wb_mem_addr_q, mem_wb_store_val_q, mem_wb_amo_old_q;
   logic        mem_wb_csr_we_q;
@@ -1163,8 +1149,6 @@ module ms32_core #(
       mem_wb_mem_wait_q     <= 1'b0;
       mem_wb_mem_size_q     <= 2'd0;
       mem_wb_mem_signed_q   <= 1'b0;
-      mem_wb_is_atomic_q    <= 1'b0;
-      mem_wb_is_fpu_q       <= 1'b0;
       mem_wb_is_lr_q        <= 1'b0;
       mem_wb_is_sc_q        <= 1'b0;
       mem_wb_sc_ok_q        <= 1'b0;
@@ -1211,8 +1195,6 @@ module ms32_core #(
       mem_wb_mem_wait_q   <= (normal_bus_op || (mem_is_amo && !mem_local_trap && !mem_amo_rd_fault)) && !mem_any_trap;
       mem_wb_mem_size_q   <= ex_mem_mem_size_q;
       mem_wb_mem_signed_q <= ex_mem_mem_signed_q;
-      mem_wb_is_atomic_q  <= ex_mem_is_atomic_q;
-      mem_wb_is_fpu_q     <= ex_mem_is_fpu_q;
       mem_wb_is_lr_q      <= mem_is_lr;
       mem_wb_is_sc_q      <= mem_is_sc;
       mem_wb_sc_ok_q      <= mem_is_sc && sc_will_succeed;
@@ -1322,17 +1304,26 @@ module ms32_core #(
   wire wb_dbg_entry    = wb_retire_ready && (mem_wb_trap_valid_q && mem_wb_trap_dbg_q);
   wire wb_normal_ret   = wb_retire_ready && !mem_wb_trap_valid_q && !wb_bus_err;
 
-  // Interrupts drain younger stages and take cleanly on an empty WB cycle
-  wire [31:0] wb_next_seq_pc = ex_mem_valid_q ? ex_mem_pc_q :
-                               id_ex_valid_q  ? id_ex_pc_q  :
-                               id_valid       ? id_pc       :
+  // Interrupts drain younger stages and take cleanly on an empty WB cycle.
+  // Inspect registered IF/ID buffer state directly (not if_flush-gated id_valid)
+  // to avoid circular combinational feedback from wb_redirect -> ex_active -> id_valid.
+  wire        id_has_buffered_op = if_ltrap_valid_q || skid_valid_q || bus_rsp_usable;
+  wire [31:0] id_buffered_pc     = if_ltrap_valid_q ? if_ltrap_pc_q :
+                                   skid_valid_q     ? skid_pc_q     : if_pending_pc_q;
+
+  wire [31:0] wb_next_seq_pc = ex_mem_valid_q     ? ex_mem_pc_q :
+                               id_ex_valid_q      ? id_ex_pc_q  :
+                               id_has_buffered_op ? id_buffered_pc :
                                pc_q;
 
   wire pipeline_drained_for_irq = !wb_retire_ready && !wb_waiting_rsp &&
-                                  !ex_mem_valid_q && !id_ex_valid_q && !id_valid && !if_outstanding_q;
+                                  !ex_mem_valid_q && !id_ex_valid_q &&
+                                  !id_has_buffered_op && !if_outstanding_q;
 
   wire wb_irq_fire = !halted_q && !dbg_halted_q && clic_irq_req &&
                      (wfi_sleep_q || pipeline_drained_for_irq);
+
+  wire _unused_core_signals = (|snoop_wr_addr_i[1:0]) | (|time_val) | dec_valid | (|fpu_fs1_data);
 
   // CSR write port to submodules
   assign wb_csr_we    = wb_normal_ret && mem_wb_csr_we_q;

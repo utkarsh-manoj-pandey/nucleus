@@ -141,6 +141,8 @@ module nucleus_interconnect #(
   localparam logic [31:0] TCM_END_ADDR = 32'h1000_0000 + (TCM_KB * 1024);
 
   function automatic logic is_rom_addr(input logic [31:0] a);
+    logic _unused_lo;
+    _unused_lo  = |a[15:0];
     is_rom_addr = (a[31:16] == 16'h0000);
   endfunction
 

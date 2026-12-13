@@ -63,6 +63,7 @@ module periph_hil_link (
   logic [2:0]  rx_nib_idx_q;
   logic [31:0] rx_shreg_q;
   logic [15:0] link_up_cnt_q;
+  wire         _unused_rx_shreg_lo = |rx_shreg_q[3:0];
 
   assign hil_tx_clk_o   = tx_clk_out_q;
   assign hil_tx_data_o  = tx_shreg_q[3:0];

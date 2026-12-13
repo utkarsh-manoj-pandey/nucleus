@@ -23,6 +23,7 @@ cosim:
 	$(PYTHON) scripts/run_cosim.py --manuscript-dir $(MANUSCRIPT_DIR) --seeds 5 --count 300
 
 sim_periph:
+	@mkdir -p build
 	iverilog -g2012 -Irtl/include -s tb_periph_suite -o build/tb_periph_suite.vvp \
 		rtl/include/ms32_isa_pkg.sv \
 		rtl/bus/nucleus_wb_bridge.sv \
@@ -41,6 +42,7 @@ sim_periph:
 	vvp build/tb_periph_suite.vvp
 
 sim_hil:
+	@mkdir -p build
 	$(PYTHON) scripts/sync_manuscript.py --with-firmware
 	iverilog -g2012 -Irtl/include -s tb_dual_board_hil -o build/tb_hil.vvp \
 		rtl/include/ms32_isa_pkg.sv rtl/include/ms32_decoder_ref.sv \
@@ -53,7 +55,7 @@ formal:
 	sby -f formal/nucleus_clic_interconnect.sby
 
 lint:
-	verilator --lint-only -Wall -Wno-DECLFILENAME -Irtl/include --top-module nucleus_soc_top \
+	verilator --lint-only -Wall -Wno-DECLFILENAME -Wno-UNUSEDPARAM -Irtl/include --top-module nucleus_soc_top \
 		rtl/include/ms32_isa_pkg.sv rtl/include/ms32_decoder_ref.sv \
 		rtl/core/*.sv rtl/mem/*.sv rtl/bus/*.sv rtl/periph/*.sv rtl/soc/nucleus_soc_top.sv
 

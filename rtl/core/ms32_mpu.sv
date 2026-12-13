@@ -118,7 +118,7 @@ module ms32_mpu (
   // ---- Combinational Region Matcher Function ----
   // Evaluates 8 parallel 24-bit comparators, lowest index wins
   function automatic void fn_eval_mpu(
-    input  logic [31:0] addr,
+    input  logic [23:0] page,
     input  logic        req_r,
     input  logic        req_w,
     input  logic        req_x,
@@ -126,7 +126,6 @@ module ms32_mpu (
     output logic [3:0]  fault_kind_out,
     output logic [3:0]  fault_region_out
   );
-    logic [23:0] page;
     logic        matched;
     logic [2:0]  match_idx;
     logic [31:0] match_base;
@@ -138,7 +137,6 @@ module ms32_mpu (
       fault_region_out = 4'd0;
 
       if (mpu_active && (req_r || req_w || req_x)) begin
-        page       = addr[31:8];
         matched    = 1'b0;
         match_idx  = 3'd0;
         match_base = 32'd0;
@@ -183,10 +181,11 @@ module ms32_mpu (
     end
   endfunction
 
+  wire _unused_addr_lo = (|if_addr_i[7:0]) | (|mem_addr_i[7:0]);
   logic [3:0] unused_if_kind;
   always_comb begin
-    fn_eval_mpu(if_addr_i, 1'b0, 1'b0, 1'b1, if_fault_o, unused_if_kind, if_fault_region_o);
-    fn_eval_mpu(mem_addr_i, mem_read_i, mem_write_i, 1'b0, mem_fault_o, mem_fault_kind_o, mem_fault_region_o);
+    fn_eval_mpu(if_addr_i[31:8], 1'b0, 1'b0, 1'b1, if_fault_o, unused_if_kind, if_fault_region_o);
+    fn_eval_mpu(mem_addr_i[31:8], mem_read_i, mem_write_i, 1'b0, mem_fault_o, mem_fault_kind_o, mem_fault_region_o);
   end
 
 endmodule

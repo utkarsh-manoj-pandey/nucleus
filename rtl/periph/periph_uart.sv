@@ -45,6 +45,7 @@ module periph_uart #(
   logic [2:0]  irq_ctrl_q; // [0]=RX_IRQ_EN, [1]=TX_EMPTY_IRQ_EN, [2]=LOOPBACK_EN
   logic        rx_overrun_q;
 
+  wire _unused_uart_wdata = |wdata_i[31:16];
   wire loopback_en = irq_ctrl_q[2];
   wire uart_rx_mux = loopback_en ? uart_tx_o : uart_rx_i;
 

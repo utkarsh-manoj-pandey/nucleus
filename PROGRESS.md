@@ -62,6 +62,8 @@
 4. **Boot ROM Unimplemented CRC-32 & Immediate Inversion Fix:** Upgraded [boot_rom_stage0.s](file:///home/utkarsh/nucleus/sw/bootrom/boot_rom_stage0.s) from magic+size check to full IEEE 802.3 CRC-32 digest + ITCM bounds + aligned entry validation, replacing invalid signed `xori -1` with single-cycle `nor t2, t2, zero`.
 5. **`HIL_LINK` Status Bit Alignment:** Fixed bit-field packing in [periph_hil_link.sv](file:///home/utkarsh/nucleus/rtl/periph/periph_hil_link.sv) so `RX_OVERRUN` sits cleanly at bit `[8]` matching `HIL_STS_RX_OVERRUN` (`1 << 8`).
 6. **`soc_isa_diag.s` Trap Privilege Drop (`0x10` → `0x11`):** Caught during Golden ISS validation that writing `0x10` to `psw` cleared `PSW.PRIV` one cycle before `eret`, trapping on `EXC_PRIV_VIOLATION (9)`. Fixed to `0x11` (`PRIV=1 | AUTO_SP_SWAP=1`) and verified `exit_code == 0`.
+7. **Verilator `UNOPTFLAT` Combinational Loop & Lint Hygiene:** Fixed circular combinational feedback on `wb_redirect` → `id_valid` → `pipeline_drained_for_irq` → `wb_irq_fire` in [ms32_core.sv](file:///home/utkarsh/nucleus/rtl/core/ms32_core.sv) by evaluating registered `id_has_buffered_op` directly; cleaned all `UNUSEDSIGNAL` and width warnings across core, memories, interconnect, and peripherals, and added `@mkdir -p build` to [Makefile](file:///home/utkarsh/nucleus/Makefile) for CI simulation targets.
+8. **GitHub Auto-Identity & Repository About Sync ([push_to_github.py](file:///home/utkarsh/nucleus/push_to_github.py)):** Added `gh api user` automatic local `user.name`/`user.email` resolution, unborn-branch `symbolic-ref` handling, deterministic `owner/repo` lookup, and `gh repo edit` + topic sync populating GitHub's About sidebar (`description`, `homepage`, `topics`).
 
 ---
 
