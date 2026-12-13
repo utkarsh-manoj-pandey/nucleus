@@ -1323,7 +1323,8 @@ module ms32_core #(
   wire wb_irq_fire = !halted_q && !dbg_halted_q && clic_irq_req &&
                      (wfi_sleep_q || pipeline_drained_for_irq);
 
-  wire _unused_core_signals = (|snoop_wr_addr_i[1:0]) | (|time_val) | dec_valid | (|fpu_fs1_data);
+  wire _unused_core_signals = (|snoop_wr_addr_i[1:0]) | (|time_val) | dec_valid |
+                              dec_is_jump | (|dec_exec_unit) | (|fpu_fs1_data);
 
   // CSR write port to submodules
   assign wb_csr_we    = wb_normal_ret && mem_wb_csr_we_q;

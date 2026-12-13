@@ -307,7 +307,39 @@ def push_with_gh(
         sync_github_about(target, resolved_owner, description, homepage, topics)
 
     if wait_ci:
-        run(["gh", "run", "watch", "--exit-status", "--repo", target], check=False)
+        import time
+
+        run_id = ""
+        for _ in range(5):
+            rid = run(
+                [
+                    "gh",
+                    "run",
+                    "list",
+                    "--repo",
+                    target,
+                    "--branch",
+                    branch,
+                    "--limit",
+                    "1",
+                    "--json",
+                    "databaseId",
+                    "--jq",
+                    ".[0].databaseId",
+                ],
+                capture=True,
+                check=False,
+            )
+            run_id = rid.stdout.strip()
+            if run_id:
+                break
+            time.sleep(2)
+        if run_id:
+            watch_res = run(["gh", "run", "watch", run_id, "--exit-status", "--repo", target], check=False)
+            if watch_res.returncode != 0:
+                raise SystemExit(f"Error: GitHub Actions workflow run {run_id} failed.")
+        else:
+            print("Note: GitHub Actions workflow run not yet listed; check GitHub Actions tab.")
 
 
 def main() -> int:
