@@ -61,7 +61,7 @@ module ms32_formal_top (
 
   logic [31:0] mpu_rdata;
   logic [31:0] unused_if_addr;
-  logic        mpu_hit, if_fault, mem_fault;
+  logic        mpu_hit, if_fault, if_ready, mem_fault;
   logic [3:0]  if_reg, mem_kind, mem_reg;
 
   assign unused_if_addr = 32'd0;
@@ -75,12 +75,15 @@ module ms32_formal_top (
     .csr_we_i              (csr_we_i),
     .csr_addr_i            (csr_addr_i),
     .csr_wdata_i           (csr_wdata_i),
+    .csr_raddr_i           (csr_addr_i),
     .csr_rdata_o           (mpu_rdata),
     .csr_hit_o             (mpu_hit),
     .wb_mpu_fault_commit_i (1'b0),
     .wb_mpu_fault_kind_i   (4'd0),
     .wb_mpu_fault_region_i (4'd0),
     .if_addr_i             (unused_if_addr),
+    .if_inval_i            (1'b0),
+    .if_ready_o            (if_ready),
     .if_fault_o            (if_fault),
     .if_fault_region_o     (if_reg),
     .mem_addr_i            (mem_addr_i),

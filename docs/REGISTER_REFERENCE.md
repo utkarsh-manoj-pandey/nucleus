@@ -10,7 +10,7 @@
 | Base Address | End Address | Size | Target / Window | Attributes & Error Handling |
 | :--- | :--- | :--- | :--- | :--- |
 | `0x0000_0000` | `0x0000_FFFF` | `16 KB` B-SRAM (`64 KB` slot) | `BOOT_ROM` | Execute + Read (`MEM` beats `IF` on collision); Store writes raise `EXC_STORE_FAULT (7)` |
-| `0x1000_0000` | `0x1001_7FFF` | `64 KB` / `96 KB` | `ITCM` / `DTCM` | True Dual-Port zero-wait (`IF` Port A; `MEM`/`DMA0` Port B w/ byte enables `be[3:0]`) |
+| `0x1000_0000` | `0x1000_FFFF` (64 KB) / `0x1001_7FFF` (96 KB) | `64 KB` (Tang Primer 25K default) / `96 KB` | `ITCM` / `DTCM` | Banked single-port, 1-cycle: fetch and data in parallel on different 32 KB banks; same bank: data first (byte enables `be[3:0]`) |
 | `0x2000_0000` | `0x23FF_FFFF` | Up to `64 MB` (`32 MB` module) | `EXT_SDRAM` | `ENABLE_SDRAM=1`: internal `periph_sdram_ctrl`; `ENABLE_SDRAM=0`: routes to WB/AXI4-Lite |
 | `0x3000_0000` | `0x307F_FFFF` | `8 MB` | `XIP_FLASH` | `EXT_XIP_OVERRIDE=0`: on-board SPI NOR Flash `0x03` reader (`0x3020_0000` Primary, `0x3030_0000` Recovery) |
 | `0xE000_0000` | `0xEFFF_FFFF` | `256 MB` | `EXT_EXPANSION` | Wishbone B4 (`EXT_BUS_AXI4LITE=0`) or AMBA AXI4-Lite (`EXT_BUS_AXI4LITE=1`); guarded by `BUS_TIMEOUT_CYCLES` |
@@ -44,7 +44,7 @@
 
 | Addr | Name | Priv | Access | Reset | Bitfield Definition |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| `0x000` | `isa_id` | `U` | `RO` | `0x4D530100` | `"MS"` (`0x4D53`) + Major `01` + Minor `00` |
+| `0x000` | `isa_id` | `U` | `RO` | `0x4D530101` | `"MS"` (`0x4D53`) + major/minor `01` + patch `01` (MS32 v1.0.1) |
 | `0x001` | `ext_mask` | `U` | `RO` | `0x0000003F` | Implemented extensions bitmask (+ `F` bit when `ENABLE_FPU=1`) |
 | `0x002` | `vendor_id` | `U` | `RO` | `0x4E554331` | `"NUC1"` Nucleus SoC core silicon ID |
 | `0x003` | `hart_id` | `U` | `RO` | `board_id_i` | Bound dynamically to physical board ID (`0` / `1`) |
@@ -80,7 +80,7 @@
 | `0x091..0x098` | `mpu_limit0..7` | `K` | `RW` | `[31:8]=LIMIT>>8` (inclusive end; frozen alongside `mpu_base[r]` if `LOCK == 1`) |
 | `0x0A0..0x0A1` | `acc_lo`, `acc_hi` | `U` | `RW` | 64-bit `Zfx` DSP multiply-accumulate register (saved in 144-byte task frame) |
 | `0x0A2` | `fcsr` | `U` | `RW` | `[7:5]=RM` IEEE rounding mode; `[4:0]={NV, DZ, OF, UF, NX}` sticky exception flags |
-| `0x7A0..0x7A3` | `tselect`, `tdata1..3` | `K` | `RW` | `4` hardware debug address triggers (Exec / Load / Store -> `BREAKPOINT` or Debug halt) |
+| `0x7A0..0x7A3` | `tselect`, `tdata1..3` | `K` | `RW` | `4` hardware debug address triggers (Exec / Load / Store -> `BREAKPOINT` or Debug halt). `tdata1` resets to `0x20000000` (TYPE=2, inert); writable mask `0xF0001007` (C-03) |
 | `0x7B0..0x7B2` | `dcsr`, `dpc`, `dscratch` | `K` | `RW` | Debug mode control (`STEP` single-step), debug PC capture, scratch register |
 
 ---
@@ -162,7 +162,11 @@
 | `0x14..0x20` | `TIM_CCR0..3` | `0x0000_0000` | `RW` | Per-channel PWM compare (`pwm_o[i] = (CNT < CCRi) ^ POL[i]`) |
 | `0x24` | `TIM_CC_IRQ_EN` | `0x0000_0000` | `RW` | `[3:0]` Per-channel match IRQ enable mask (`IRQ9`) |
 
-### 4.8 `CRC_TRNG` Hardware IEEE 802.3 CRC-32 & Entropy RNG (`0xF000_7000`)
+### 4.8 `CRC_TRNG` Hardware IEEE 802.3 CRC-32 & PRNG (`0xF000_7000`)
+
+> [!WARNING]
+> Despite the block's historical name, the random-number generator is a **deterministic xorshift64 PRNG**, not a true entropy source. Seed it from an external entropy source (and write fresh entropy to `RNG_DATA`) before using it for keys, nonces or anything else secret.
+
 
 | Offset | Register | Reset | Access | Bitfields |
 | :--- | :--- | :--- | :--- | :--- |
@@ -197,3 +201,19 @@
 | `0x10` | `SOC_CAPABILITY` | `SOC_CAP_WORD` | `RO` | `[31:16]="N1"`, `[10]=CRC`, `[9]=PWM`, `[8]=WDT`, `[7]=SDRAM`, `[6]=FPU`, `[5:0]=TCM_KB/4` |
 | `0x14` | `UPTIME_US` | `0x0000_0000` | `RO` | Monotonic microsecond timer since POR |
 | `0x18` | `RESET_SCRATCH` | `0x0000_0000` | `RW` | 32-bit retention register surviving soft & watchdog resets |
+
+### WPRI fields and reset values (MS32 v1.0.1, C-03 / C-13)
+
+Every reserved field of a ratified CSR reads as zero and ignores writes. Nucleus applies the masks Manuscript generates into `ms32_isa_pkg.sv`:
+
+| CSR | Writable mask | Notes |
+| :--- | :--- | :--- |
+| `psw`, `epsw` | `0x00000F3F` | `[7:6]` and `[31:12]` reserved |
+| `ecause` | `0x8000FFFF` | `[30:16]` reserved |
+| `mpu_cfg` | `0x00010FF0` | `[3:0]` reads 8 (NUM_REGIONS) |
+| `mpu_baseN` | `0xFFFFFF7F` | `[7]` reserved; `LOCK` (bit 6) freezes BASE and LIMIT until reset |
+| `mpu_limitN` | `0xFFFFFF00` | |
+| `tdata1` | `0xF0001007` | reset `0x20000000` |
+| `vtbase` | — | `MODE` is WARL: writing 2 or 3 leaves MODE unchanged (BASE is still written) |
+
+`impl_id` reads `0x4E550100`. The Stage-0 boot ROM reads `SYSCTRL.SOC_CAPABILITY[5:0]` (TCM_KB/4) to size the TCM at run time.

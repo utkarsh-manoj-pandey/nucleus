@@ -54,7 +54,10 @@ module ms32_regfile (
     end
   end
 
-  assign sp_shadow_o = (we_i && (waddr_i == 5'd2)) ? wdata_i : sp_shadow_q;
+  // Architectural r2 value *before* this cycle's write. AUTO_SP_SWAP saves the old
+  // r2 into USP/KSP in the same cycle it writes the new r2, so this must not bypass
+  // the in-flight write (doing so stored the new SP into the bank register).
+  assign sp_shadow_o = sp_shadow_q;
 
   // Combinational read with r0=0 and same-cycle write-first bypass
   always_comb begin

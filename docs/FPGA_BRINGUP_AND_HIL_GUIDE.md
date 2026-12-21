@@ -1,94 +1,184 @@
-# FPGA Portability & Dual Tang Primer 25K Dock Bring-Up Guide
+# FPGA Bring-up Guide: Sipeed Tang Primer 25K Dock (and any other FPGA)
 
-**Document ID:** `NUCLEUS-GUIDE-FPGA-1.1`
-**Primary Silicon Target:** 2 × Sipeed Tang Primer 25K Dock (`GW5A-LV25MG121NES`) | **Generic Buses:** Wishbone B4 & AMBA AXI4-Lite
+**Document ID:** `NUCLEUS-GUIDE-FPGA-2.0` · **Board:** Sipeed Tang Primer 25K Dock,
+`GW5A-LV25MG121NC1/I0` · **Other boards:** Wishbone B4 and AXI4-Lite wrappers
 
----
-
-## 1. Universal FPGA Portability Architecture
-
-Nucleus cleanly isolates board-level reset synchronization, PLL clock generation, bidirectional tristate `IOBUF` pads, and pinout constraints under [fpga/](file:///home/utkarsh/nucleus/fpga), keeping 100% of core and SoC IP ([rtl/](file:///home/utkarsh/nucleus/rtl)) pure `IEEE 1800-2017` SystemVerilog without proprietary vendor primitives.
-
-| Target Platform | Top Wrapper Module | External Expansion Interface | Bridge RTL |
-| :--- | :--- | :--- | :--- |
-| **Lattice ECP5 / iCE40, AMD Artix-7 (LiteX / FuseSoC), Intel Cyclone V** | [top_generic_wb.sv](file:///home/utkarsh/nucleus/fpga/generic_wishbone/top_generic_wb.sv) | **Wishbone B4 Master** (`EXT_BUS_AXI4LITE=0`) | [nucleus_wb_bridge.sv](file:///home/utkarsh/nucleus/rtl/bus/nucleus_wb_bridge.sv) |
-| **AMD Vivado / Zynq PS-PL, Intel Platform Designer, Lattice Propel** | [top_generic_axi.sv](file:///home/utkarsh/nucleus/fpga/generic_axi4lite/top_generic_axi.sv) | **AMBA AXI4-Lite Master** (`EXT_BUS_AXI4LITE=1`) | [nucleus_axi4lite_bridge.sv](file:///home/utkarsh/nucleus/rtl/bus/nucleus_axi4lite_bridge.sv) |
-| **Sipeed Tang Primer 25K Dock (`GW5A-LV25MG121NES`)** | [top_tang_primer_25k.sv](file:///home/utkarsh/nucleus/fpga/tang_primer_25k/top_tang_primer_25k.sv) | Single-chip SoC + Dual-Board PMOD `HIL_LINK` | [rst_sync.sv](file:///home/utkarsh/nucleus/fpga/common/rst_sync.sv) |
-
-### Wishbone B4 & AMBA AXI4-Lite Integration Notes
-- External expansion maps `0xE000_0000..0xEFFF_FFFF` (256 MB custom accelerators) and `0xF001_0000+` (user MMIO), plus `0x2000_0000..0x23FF_FFFF` whenever `ENABLE_SDRAM=0`.
-- **Timeout Safety:** Never drop a stalled Wishbone/AXI slave silently — `nucleus_interconnect` automatically bounds any external stall to `BUS_TIMEOUT_CYCLES` (`65535`) and traps cleanly to `EXC_BUS_TIMEOUT (11)`.
-- **Atomic Lock:** `wb_lock_o` stays high whenever `ms32_core` issues locked `AMO*.W` read-modify-write sequences.
+This guide takes you from a fresh checkout to Nucleus running programs on the board, and
+explains how to port it to any other FPGA.
 
 ---
 
-## 2. Sipeed Tang Primer 25K Dock (`GW5A-LV25MG121NES`) Resource & Clock Engineering
+## 1. What you need
 
-| `GW5A-LV25` Silicon Resource | Available on Die | Nucleus Config (`TCM_KB=96, FPU=0`) | Nucleus Config (`TCM_KB=64, FPU=0`) |
-| :--- | :--- | :--- | :--- |
-| `LUT4` Logic Elements | `23,040` | Compact 5-stage core + 11 peripherals | Identical core/peripherals; even higher PnR slack |
-| `18 Kb` B-SRAM Blocks | `56` (`1,008 Kb`) | `8` (`BOOT_ROM`) + `48` (`ITCM/DTCM`) = `56/56` | `8` (`BOOT_ROM`) + `32` (`TCM`) = `40/56` (`16` free) |
-| `MULT18X18` DSP Blocks | `28` | `4/28` (`ms32_mul_dsp` `M` + `20` `Zfx` ops) | `4/28` (`14%`) |
-| Distributed S-SRAM | Logic Slices | `32×32` GPR file (`ms32_regfile`) | `32×32` GPR file |
+| Item | Notes |
+| :--- | :--- |
+| Sipeed Tang Primer 25K **with the Dock** | USB-C on the Dock gives JTAG + UART through the BL616 bridge |
+| [OSS CAD Suite](https://github.com/YosysHQ/oss-cad-suite-build/releases) | Yosys (with the `slang` plugin), nextpnr-himbaechel, gowin_pack, openFPGALoader, Verilator, Icarus, SymbiYosys. Untar it and add its `bin/` to `PATH` |
+| Python 3.10+ and `pip install pyserial` | For the serial loader |
+| The [Manuscript](https://github.com/utkarsh-manoj-pandey/manuscript) repo next to this one | Golden model, assembler, linker (`../manuscript`, or set `MANUSCRIPT_DIR`) |
+| *Optional:* Gowin EDA ≥ 1.9.9 | The vendor flow (`make gowin`), which also maps multipliers onto hard DSPs |
 
-### Timing Constraints Summary ([tang_primer_25k.sdc](file:///home/utkarsh/nucleus/fpga/tang_primer_25k/tang_primer_25k.sdc))
-- Primary `50 MHz` crystal (`clk_50m_i` on ball `E2`): `20.000 ns` period (`0.350 ns` setup / `0.150 ns` hold clock uncertainty).
-- Derived clocks: `spi_sck_clk` (`div/4` on `flash_sck_o`) and `hil_tx_clk` (`div/4` on `hil_tx_clk_o`).
-- Asynchronous false paths cleanly declared on debounced buttons (`btn_s1_i`, `btn_s2_i`), strap (`board_id_strap_i`), UART (`uart_rx_i`), GPIO pads, and `hil_rx_*` inputs (all synchronized internally via 2-FF flip-flop chains).
+## 2. Build and program (open-source flow)
 
----
-
-## 3. Synthesis, Bitstream Build & Programming Flows
-
-### Flow A: Official Gowin EDA CLI (`gw_sh`)
-1. Run `make sync` to guarantee up-to-date `bootrom.word.hex` & SV headers.
-2. Execute `make gowin` (`gw_sh fpga/tang_primer_25k/build_gowin.tcl`).
-   *(Script configures `-verilog_std sysv2017` and sets `-use_mspi_as_gpio 1`, `-use_sspi_as_gpio 1`, `-use_done_as_gpio 1`, `-use_ready_as_gpio 1` so on-board SPI NOR Flash XIP pins function in user mode.)*
-3. Inspect PnR timing report inside `impl/pnr/` verifying zero negative slack on `clk_50m`.
-4. Flash FPGA SRAM or internal configuration Flash:
-   ```bash
-   openFPGALoader -b tangprimer25k impl/pnr/nucleus_tang_primer_25k.fs
-   ```
-
-### Flow B: 100% Open-Source Toolchain (`Yosys + nextpnr-himbaechel + gowin_pack`)
 ```bash
-./fpga/tang_primer_25k/build_oss_gw5a.sh          # Synthesize, PnR @ 50 MHz, Pack .fs
-./fpga/tang_primer_25k/build_oss_gw5a.sh --flash  # Program via openFPGALoader
+make synth            # synthesis only: prints the utilization table (about 1 minute)
+make oss_gowin        # synthesis + place & route + timing check + bitstream
+make flash            # ... and load it into the FPGA's SRAM over USB-JTAG (lost at power-off)
+./fpga/tang_primer_25k/build_oss_gw5a.sh --flash-persist   # write it to the on-module flash instead
 ```
 
----
+Knobs (environment variables): `TCM_KB=64|96` (default 64), `SEED=<n>` (placement seed),
+`OUT_DIR=<dir>`, `SYNTH_EXTRA=<synth_gowin flags>`, `MANUSCRIPT_DIR=<path>`.
 
-## 4. Physical Dual-Board Tang Primer 25K HIL Bring-Up & Safety
+The script stops with an error if the design does not fit, does not place or route, or
+misses timing. A green run is a real bitstream that met timing.
 
-### Pin-to-Pin Cross Wiring Diagram ([tang_primer_25k.cst](file:///home/utkarsh/nucleus/fpga/tang_primer_25k/tang_primer_25k.cst))
+### Why the flow looks the way it does
+Every choice below came from a failure found while bringing the flow up (findings
+F-13…F-15, F-18 in [VERIFICATION_AND_SIGNOFF.md](VERIFICATION_AND_SIGNOFF.md)):
 
-| Direction | Board #0 (`ID=0`, `F10=GND`) | Jumper Wire | Board #1 (`ID=1`, `F10=3.3V`) | Function |
-| :--- | :--- | :--- | :--- | :--- |
-| `0 → 1` | `G11` (`hil_tx_clk_o`) | `----->` | `J11` (`hil_rx_clk_i`) | Forwarded nibble clock (`sys_clk/4`) |
-| `0 → 1` | `G10` (`hil_tx_data_o[0]`) | `----->` | `J10` (`hil_rx_data_i[0]`) | Data nibble bit 0 |
-| `0 → 1` | `D11` (`hil_tx_data_o[1]`) | `----->` | `A11` (`hil_rx_data_i[1]`) | Data nibble bit 1 |
-| `0 → 1` | `D10` (`hil_tx_data_o[2]`) | `----->` | `A10` (`hil_rx_data_i[2]`) | Data nibble bit 2 |
-| `0 → 1` | `B11` (`hil_tx_data_o[3]`) | `----->` | `C10` (`hil_rx_data_i[3]`) | Data nibble bit 3 |
-| `0 → 1` | `B10` (`hil_tx_valid_o`) | `----->` | `E10` (`hil_rx_valid_i`) | Frame active strobe |
-| `1 → 0` | `J11` (`hil_rx_clk_i`) | `<-----` | `G11` (`hil_tx_clk_o`) | Reverse clock |
-| `1 → 0` | `J10/A11/A10/C10` (`rx_data`) | `<-----` | `G10/D11/D10/B11` (`tx_data`) | Reverse 4-bit data nibble |
-| `1 → 0` | `E10` (`hil_rx_valid_i`) | `<-----` | `B10` (`hil_tx_valid_o`) | Reverse valid strobe |
-| **Ref** | **`GND`** | `======` | **`GND`** | **MANDATORY COMMON REFERENCE ONLY** |
+* **yosys-slang frontend** (`yosys -m slang`). Yosys's built-in parser cannot read the
+  SystemVerilog packages and imports Nucleus uses.
+* **`booth` + `-nowidelut`**. The open GW5A flow has no DSP inference, so multipliers are
+  built from LUTs; Booth recoding plus LUT4-only mapping cut the design by roughly 45%.
+* **Compact multiplier (`MUL_FAST=0`)**, shared ALU datapath, banked TCM and an MPU with a
+  fetch-page cache keep the whole SoC inside the GW5A-25.
+* **Placer and router settings.** With default settings nextpnr cannot legalize this design
+  next to 40 block RAMs, and router1 / default router2 never converge. `--placer-heap-beta 0.6`
+  plus `--router router2 --router2-alt-weights` place and route it (seeds 2 and 3 verified).
+* **12.5 MHz SoC clock.** The core's control path (interrupt → WB redirect → MPU → bus
+  arbitration → stall → fetch request) is one long combinational chain, so the open-source
+  build closes at about 16.7 MHz. The board top divides the 50 MHz crystal by 4 with a hard
+  Gowin `CLKDIV` (`SYS_CLK_DIV`, default 4). Pipelining that chain for 50 MHz is the top
+  item on the roadmap.
+
+### Measured results
+
+See the table in §7 (updated by the last verified build).
+
+## 3. The Gowin IDE flow (alternative)
+
+```bash
+make gowin            # gw_sh fpga/tang_primer_25k/build_gowin.tcl
+```
+The Tcl script sets device `GW5A-LV25MG121NC1/I0`, SystemVerilog-2017, and releases the
+MSPI, READY and DONE dual-purpose pins as user I/O (required: the flash and both LEDs use
+them). Gowin synthesis maps `*` onto the GW5A's hard multipliers, so with this flow you can
+set `MUL_FAST=1` on `nucleus_soc_top` for 2-cycle multiplies.
+
+## 4. Pin map (Tang Primer 25K Dock)
+
+Every location was cross-checked against Sipeed's own examples and the LiteX board
+definition (sources in [VERIFICATION_AND_SIGNOFF.md §6](VERIFICATION_AND_SIGNOFF.md)).
+
+| Function | Port | Ball(s) | Notes |
+| :--- | :--- | :--- | :--- |
+| 50 MHz clock | `clk_50m_i` | E2 | Divided by 4 (`CLKDIV`) to the 12.5 MHz SoC clock |
+| Reset | `btn_s1_ni` | H11 | Dock button **S1**, active-low; plus a 1.3 ms power-on reset |
+| User button | `btn_s2_ni` | H10 | Dock button **S2** → `GPIO[0]` (reads 1 when pressed). Hold it during reset to force serial boot |
+| UART0 | `uart_rx_i` / `uart_tx_o` | B3 / C3 | BL616 USB-C bridge, 115200 8N1 |
+| LEDs | `led_ready_no` / `led_done_no` | E8 / D7 | READY blinks while the CPU runs; DONE lights when it halts |
+| SPI NOR flash | `flash_cs_no`, `flash_sck_o`, `flash_mosi_o`, `flash_miso_i`, `flash_wp_no`, `flash_hold_no` | E6, E7, D6, E5, D5, E4 | On-module flash (MSPI pins). WP/HOLD held high |
+| HIL-Link TX | PMOD **J4** pins 1,2,3,4,7,8 | G11, D11, B11, C11, G10, D10 | clk, data[0..3], valid |
+| HIL-Link RX | PMOD **J5** pins 1,2,3,4,7,8 | A11, E11, K11, L5, A10, E10 | clk, data[0..3], valid |
+| I²C0 | `i2c_scl_io` / `i2c_sda_io` | F5 / G7 (PMOD **J6** 1, 2) | Open-drain; add 4.7 kΩ pull-ups to 3V3 |
+| GPIO[4:1] | `pmod_gpio_io[3:0]` | H8, H5, G5, G8 (J6 3, 4, 7, 8) | |
+| PWM0 | `pwm0_o` | H7 (J6 9) | |
+| Board ID strap | `board_id_strap_i` | J5 (J6 10) | Open = board 0; jumper to J6 pin 12 (3V3) = board 1 |
+| SDR SDRAM | `sdram_*` | J3 header (see `.cst`) | Sipeed SDRAM module; idle unless `ENABLE_SDRAM=1` |
+
+## 5. First boot: run a program over the UART (no flash writes)
+
+The Stage-0 Boot ROM v2.0 accepts programs over the USB-C UART:
+
+```bash
+make flash                                              # program the FPGA
+make load PORT=/dev/ttyUSB1 PROG=sw/examples/hello_serial.s
+# [load] MS32X v1: load=0x10000000 entry=0x10000000 ...
+# [load] waiting for the Boot ROM: press S1 (reset) on the Dock now ...
+#   ... press S1 ...
+# [NUCLEUS] MS32 v1.0.1 SoC Stage-0 Boot ROM v2.0 Board=0x00
+# [NUCLEUS] SERIAL BOOT ready: send MS32X image
+# [load] OK 1A2B3C4D  (... bytes) - running
+# Hello from Nucleus - a 32-bit SoC running the Manuscript-32 ISA
+#   ISA_ID   = 0x4D530101
+```
+
+The BL616 exposes two serial ports; the UART is usually the second one (`/dev/ttyUSB1`
+on Linux, the higher COM number on Windows). Any `.s` file is assembled for TCM
+(`0x1000_0000`) automatically; a prebuilt `.ms32x` is sent as is.
+
+How the ROM decides what to boot, after printing its banner:
+1. **S2 held**, or **a byte already waiting** on the UART (the loader sends sync bytes
+   while you press reset): serial boot.
+2. Otherwise the **primary flash image** at `0x3020_0000`, then the **recovery image** at
+   `0x3030_0000`. Each must pass the `"MS32"` magic, TCM bounds, entry alignment and a
+   full CRC-32.
+3. Neither valid: serial boot, waiting forever for an image.
+
+The serial path checks the header bounds before writing any byte, verifies CRC-32, and
+replies `OK <crc>` or `ERR 01` (bad header) / `ERR 02` (CRC mismatch), then waits for the
+next image.
+
+## 6. Boot from flash (stand-alone board)
+
+```bash
+python3 -m manuscript asm app.s -o build/app --base 0x10000000 --format ms32x   # in ../manuscript's env
+openFPGALoader -b tangprimer25k -f --offset 0x200000 build/app.ms32x            # primary slot
+openFPGALoader -b tangprimer25k -f --offset 0x300000 build/app.ms32x            # recovery slot
+```
+The bitstream lives at the start of the same flash; keep images at or above `0x200000`.
+
+## 7. Resource use and timing (Tang Primer 25K, `TCM_KB=64`, open-source flow)
+
+Measured on 2026-12-21 (OSS CAD Suite 2026-12-21, seed 2; seed 3 also passes at 16.40 MHz):
+
+| Resource | Used | Available |
+| :--- | ---: | ---: |
+| LUT4 (after packing) | 16 674 (72%) | 23 040 |
+| ALU (carry) | 2 704 | 17 280 |
+| Flip-flops | 5 610 (24%) | 23 040 |
+| Block RAM (18 Kbit) | 40 (8 ROM + 32 TCM) | 56 |
+| LUT-RAM (RAM16SDP4) | 52 | 2 880 |
+| I/O | 47 | 85 |
+| SoC clock | **16.69 MHz achieved, 12.5 MHz required: PASS** (no hold violations) | |
+| Bitstream | `build/oss_gw5a/nucleus_tang_primer_25k.fs` (7.1 MB) | |
+
+The UART still runs at 115200 baud: the boot ROM reads `SYSCTRL.CLK_FREQ_HZ` (12.5 MHz)
+and programs `BAUD_DIV = 108` (0.5% error).
+
+## 8. Two boards: the HIL-Link
+
+Wire **pin n of PMOD J4 on board A to pin n of PMOD J5 on board B** for n = 1, 2, 3, 4, 7, 8,
+and the same from B's J4 to A's J5, plus **one ground wire** (PMOD pin 5 or 11).
 
 > [!CAUTION]
-> **ELECTRICAL HAZARD GUARD:** Connect **common `GND` ONLY** between the two Tang Primer 25K boards! **NEVER connect the two `3.3V` rails together** when both docks are plugged into USB ports — regulator contention can permanently damage LDOs on the boards. Always cross-verify PMOD pin locations against `Tang_Primer_25K_Dock_60033_Schematic.pdf`.
+> Connect **ground only** between the boards. Never connect the 3V3 pins (PMOD 6 and 12)
+> of two boards that are each powered from their own USB port.
 
-### Step-by-Step Bring-Up Procedure & Serial Console
-1. Connect both boards via USB-C and identify their serial UART devices (`/dev/ttyUSB0`, `/dev/ttyUSB1`, etc.).
-2. Open two terminals at `115200 8N1`:
-   ```bash
-   picocom -b 115200 /dev/ttyUSB0   # or `tio /dev/ttyUSB0 -b 115200`
-   ```
-3. Flash firmware (`*.ms32x`) into external 8 MB SPI NOR Flash (`0x3020_0000` Primary, `0x3030_0000` Recovery):
-   ```bash
-   openFPGALoader -b tangprimer25k -f --offset 0x200000 build/fw/dual_board_hil_pingpong.ms32x
-   ```
-4. Press `S1` (`H11` Reset) on both boards and verify Stage-0 Boot ROM prints:
-   - Board #0: `[NUCLEUS] MS32IMAB_Zfx SoC Stage-0 Boot ROM v1.1 Board=0x00`
-   - Board #1: `[NUCLEUS] MS32IMAB_Zfx SoC Stage-0 Boot ROM v1.1 Board=0x01`
-   - Followed by: `[NUCLEUS] Verified MS32X image -> Jumping to ITCM`!
+Give the second board ID 1 with a jumper from J6 pin 10 to J6 pin 12, then load
+`dual_board_hil_pingpong` on both (`make sim_hil` runs the same exchange in simulation
+with the two boards on slightly different clocks).
+
+## 9. Porting to another FPGA
+
+`rtl/` is vendor-neutral SystemVerilog; everything board-specific lives under `fpga/`.
+
+| Your board | Start from | Notes |
+| :--- | :--- | :--- |
+| Lattice ECP5/iCE40, AMD Artix-7 (LiteX, FuseSoC), Intel Cyclone | [top_generic_wb.sv](../fpga/generic_wishbone/top_generic_wb.sv) | Wishbone B4 master for your own peripherals |
+| AMD Vivado/Zynq, Intel Platform Designer, Lattice Propel | [top_generic_axi.sv](../fpga/generic_axi4lite/top_generic_axi.sv) | AXI4-Lite master |
+
+Checklist: drive `clk_i` at the frequency you pass as `CLK_FREQ_HZ` (the boot ROM sets the
+baud rate from it), give `rst_ni` a synchronized active-low reset, constrain the UART, set
+`TCM_KB` to what your block RAM allows, and use `MUL_FAST=1` if your tool infers DSPs.
+Then run `make regress` once: the RTL you synthesize is the RTL that passed lockstep.
+
+## 10. Testing without a board
+
+| Command | What it runs |
+| :--- | :--- |
+| `make regress` | The whole SoC in Verilator, every instruction checked against the golden ISS |
+| `make fuzz SEEDS=500` | 500 random programs in lockstep |
+| `make sim_hil` | Two SoCs talking over the HIL-Link in one simulation |
+| `pytest` | Boot ROM (flash, recovery, serial boot), contract sync, structure, HAL |

@@ -1,8 +1,15 @@
 // =============================================================================
-// Nucleus 32-bit CPU SoC - True Dual-Port ITCM/DTCM On-Chip B-SRAM
-// Port A: Instruction Fetch (RO); Port B: Data MEM / DMA (RW with byte strobes)
-// Configured as 64 KB Bank 0 + 32 KB Bank 1 = 96 KB (48 x 18Kb GW5A B-SRAMs)
-// Optional TCM_KB = 64 or 96 for FPGA portability
+// Nucleus 32-bit CPU SoC - Banked Tightly-Coupled Memory (ITCM/DTCM @ 0x1000_0000)
+//
+// TCM_KB / 32 single-port banks of 32 KB (8192 x 32-bit words, 4 byte lanes).
+// Port A (instruction fetch, read-only) and port B (data, read/write) are served in
+// the same cycle whenever they address different banks. The interconnect never
+// presents both ports to the same bank in one cycle (data wins, fetch retries), so
+// each bank needs only a single-port block RAM: half the BSRAM of a true dual-port
+// array on Gowin GW5A (32 blocks for 64 KB instead of 64).
+//
+// Link code low and data/stack high (the default linker script does) and fetch and
+// data never collide. Read latency is 1 cycle on both ports.
 // License: Solderpad Hardware License v2.1 (SPDX: Apache-2.0 WITH SHL-2.1)
 // =============================================================================
 
@@ -10,19 +17,17 @@
 `define NUCLEUS_TCM_RAM_SV
 
 module nucleus_tcm_ram #(
-  parameter int    TCM_KB        = 96,   // 64 or 96 KB
-  parameter string INIT_HEX_FILE = ""
+  parameter int    TCM_KB        = 64,   // 32, 64, 96 or 128 (multiple of 32)
+  parameter string INIT_HEX_FILE = ""    // optional preload of bank 0 (simulation)
 ) (
   input  logic        clk_i,
   input  logic        rst_ni,
 
-  // Port A: Instruction Fetch (Read-Only)
   input  logic        a_req_i,
   input  logic [31:0] a_addr_i,
   output logic        a_rvalid_o,
   output logic [31:0] a_rdata_o,
 
-  // Port B: Data Memory / DMA (Read-Write with 4-bit byte enables)
   input  logic        b_req_i,
   input  logic        b_we_i,
   input  logic [3:0]  b_be_i,
@@ -32,100 +37,77 @@ module nucleus_tcm_ram #(
   output logic [31:0] b_rdata_o
 );
 
-  // Bank 0: 64 KB (16384 x 32-bit) -> 0x1000_0000 .. 0x1000_FFFF
-  localparam int BANK0_WORDS = 16384;
-  // Bank 1: 32 KB (8192 x 32-bit)  -> 0x1001_0000 .. 0x1001_7FFF
-  localparam int BANK1_WORDS = 8192;
+  localparam int BANKS      = (TCM_KB + 31) / 32;
+  localparam int BANK_WORDS = 8192;            // 32 KB per bank
+  localparam int BSEL_W     = (BANKS > 1) ? $clog2(BANKS) : 1;
 
-  (* ram_style = "block", syn_ramstyle = "block_ram" *)
-  logic [31:0] bank0_mem [0:BANK0_WORDS-1];
+  wire _unused_addr = (|a_addr_i[31:17]) | (|a_addr_i[1:0]) | (|b_addr_i[31:17]) | (|b_addr_i[1:0]);
 
-  wire _unused_tcm_addr = (|a_addr_i[31:17]) | (|a_addr_i[1:0]) | (|b_addr_i[31:17]) | (|b_addr_i[1:0]);
-  wire a_sel_b1 = (TCM_KB >= 96) && a_addr_i[16];
-  wire b_sel_b1 = (TCM_KB >= 96) && b_addr_i[16];
+  wire [BSEL_W-1:0] a_bank = (BANKS > 1) ? BSEL_W'(a_addr_i[16:15]) : '0;
+  wire [BSEL_W-1:0] b_bank = (BANKS > 1) ? BSEL_W'(b_addr_i[16:15]) : '0;
+  wire [12:0]       a_word = a_addr_i[14:2];
+  wire [12:0]       b_word = b_addr_i[14:2];
 
-  logic [31:0] a_rdata_b0, a_rdata_b1;
-  logic [31:0] b_rdata_b0, b_rdata_b1;
-  logic        a_sel_b1_q, b_sel_b1_q;
+  logic [BANKS-1:0][31:0] bank_rdata;   // packed: keeps each read register inside its BSRAM
+  logic [BSEL_W-1:0] a_bank_q, b_bank_q;
 
-`ifndef SYNTHESIS
-  initial begin
-    for (int i = 0; i < BANK0_WORDS; i++) bank0_mem[i] = 32'h0000_0000;
-    if (INIT_HEX_FILE != "") begin
-      $readmemh(INIT_HEX_FILE, bank0_mem);
-    end
-  end
-`endif
-
-  // ---- Bank 0 True Dual-Port Inference (no reset on memory array!) ----
-  always_ff @(posedge clk_i) begin
-    if (a_req_i && !a_sel_b1) begin
-      a_rdata_b0 <= bank0_mem[a_addr_i[15:2]];
-    end
-  end
-
-  always_ff @(posedge clk_i) begin
-    if (b_req_i && !b_sel_b1) begin
-      if (b_we_i) begin
-        if (b_be_i[0]) bank0_mem[b_addr_i[15:2]][7:0]   <= b_wdata_i[7:0];
-        if (b_be_i[1]) bank0_mem[b_addr_i[15:2]][15:8]  <= b_wdata_i[15:8];
-        if (b_be_i[2]) bank0_mem[b_addr_i[15:2]][23:16] <= b_wdata_i[23:16];
-        if (b_be_i[3]) bank0_mem[b_addr_i[15:2]][31:24] <= b_wdata_i[31:24];
-      end
-      b_rdata_b0 <= bank0_mem[b_addr_i[15:2]];
-    end
-  end
-
-  generate
-    if (TCM_KB >= 96) begin : g_bank1
-      (* ram_style = "block", syn_ramstyle = "block_ram" *)
-      logic [31:0] bank1_mem [0:BANK1_WORDS-1];
+  for (genvar k = 0; k < BANKS; k++) begin : g_bank
+    (* ram_style = "block", syn_ramstyle = "block_ram" *)
+    logic [31:0] mem [0:BANK_WORDS-1];
 
 `ifndef SYNTHESIS
-      initial begin
-        for (int i = 0; i < BANK1_WORDS; i++) bank1_mem[i] = 32'h0000_0000;
-      end
+    initial begin
+      for (int i = 0; i < BANK_WORDS; i++) mem[i] = 32'h0000_0000;
+      if ((k == 0) && (INIT_HEX_FILE != "")) $readmemh(INIT_HEX_FILE, mem);
+    end
 `endif
 
-      always_ff @(posedge clk_i) begin
-        if (a_req_i && a_sel_b1) begin
-          a_rdata_b1 <= bank1_mem[a_addr_i[14:2]];
-        end
-      end
+    // Single port: data (B) has priority; the interconnect guarantees A and B never
+    // target the same bank in the same cycle, so A is only served when B is elsewhere.
+    wire        b_hit = b_req_i && (b_bank == BSEL_W'(k));
+    wire        a_hit = a_req_i && (a_bank == BSEL_W'(k));
+    wire [12:0] addr  = b_hit ? b_word : a_word;
 
-      always_ff @(posedge clk_i) begin
-        if (b_req_i && b_sel_b1) begin
-          if (b_we_i) begin
-            if (b_be_i[0]) bank1_mem[b_addr_i[14:2]][7:0]   <= b_wdata_i[7:0];
-            if (b_be_i[1]) bank1_mem[b_addr_i[14:2]][15:8]  <= b_wdata_i[15:8];
-            if (b_be_i[2]) bank1_mem[b_addr_i[14:2]][23:16] <= b_wdata_i[23:16];
-            if (b_be_i[3]) bank1_mem[b_addr_i[14:2]][31:24] <= b_wdata_i[31:24];
-          end
-          b_rdata_b1 <= bank1_mem[b_addr_i[14:2]];
-        end
+    wire        en    = b_hit || a_hit;
+    wire        we    = b_hit && b_we_i;
+
+    // Classic single-port template (read-before-write): maps 1:1 onto Gowin SP blocks
+    always_ff @(posedge clk_i) begin
+      if (en) begin
+        if (we && b_be_i[0]) mem[addr][7:0]   <= b_wdata_i[7:0];
+        if (we && b_be_i[1]) mem[addr][15:8]  <= b_wdata_i[15:8];
+        if (we && b_be_i[2]) mem[addr][23:16] <= b_wdata_i[23:16];
+        if (we && b_be_i[3]) mem[addr][31:24] <= b_wdata_i[31:24];
+        bank_rdata[k] <= mem[addr];
       end
-    end else begin : g_no_bank1
-      assign a_rdata_b1 = 32'h0000_0000;
-      assign b_rdata_b1 = 32'h0000_0000;
     end
-  endgenerate
+  end
 
   always_ff @(posedge clk_i or negedge rst_ni) begin
     if (!rst_ni) begin
       a_rvalid_o <= 1'b0;
       b_rvalid_o <= 1'b0;
-      a_sel_b1_q <= 1'b0;
-      b_sel_b1_q <= 1'b0;
+      a_bank_q   <= '0;
+      b_bank_q   <= '0;
     end else begin
       a_rvalid_o <= a_req_i;
       b_rvalid_o <= b_req_i;
-      a_sel_b1_q <= a_sel_b1;
-      b_sel_b1_q <= b_sel_b1;
+      a_bank_q   <= a_bank;
+      b_bank_q   <= b_bank;
     end
   end
 
-  assign a_rdata_o = a_sel_b1_q ? a_rdata_b1 : a_rdata_b0;
-  assign b_rdata_o = b_sel_b1_q ? b_rdata_b1 : b_rdata_b0;
+  assign a_rdata_o = bank_rdata[a_bank_q];
+  assign b_rdata_o = bank_rdata[b_bank_q];
+
+`ifndef SYNTHESIS
+  // The interconnect contract this memory relies on
+  always_ff @(posedge clk_i) begin
+    if (a_req_i && b_req_i && (a_bank == b_bank)) begin
+      $error("nucleus_tcm_ram: fetch and data hit bank %0d in the same cycle", a_bank);
+    end
+  end
+`endif
 
 endmodule
 

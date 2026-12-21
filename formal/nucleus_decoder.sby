@@ -11,10 +11,8 @@ depth 20
 smtbmc z3
 
 [script]
-read -formal ms32_isa_pkg.sv
-read -formal ms32_decoder_ref.sv
-read -formal ms32_mpu.sv
-read -formal ms32_formal_top.sv
+plugin -i slang
+read_slang -DFORMAL --top ms32_formal_top ms32_isa_pkg.sv ms32_decoder_ref.sv ms32_mpu.sv ms32_formal_top.sv
 prep -top ms32_formal_top
 
 [files]

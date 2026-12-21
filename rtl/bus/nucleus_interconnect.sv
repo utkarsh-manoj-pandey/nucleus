@@ -263,8 +263,13 @@ module nucleus_interconnect #(
   wire if_slow_ready = is_sdram_addr(imem_addr_i) ? (ENABLE_SDRAM ? sdram_gnt_i : ext_req_ready_i) :
                        (EXT_XIP_OVERRIDE ? ext_req_ready_i : xip_gnt_i);
 
+  // Banked TCM: fetch and data proceed in parallel unless they hit the same 32 KB
+  // bank in the same cycle; then data wins and the fetch retries next cycle.
+  wire data_wants_tcm = data_can_start && (data_tgt_dec == TGT_TCM);
+  wire tcm_bank_clash = data_wants_tcm && (imem_addr_i[16:15] == data_addr[16:15]);
+
   wire if_can_gnt = imem_req_i && !if_slow_active_q && (
-                      if_is_tcm ? 1'b1 :
+                      if_is_tcm ? !tcm_bank_clash :
                       if_is_rom ? !data_wants_rom :
                       if_is_slow ? (!data_can_start && !slow_busy_by_data && !slow_busy_by_if && if_slow_ready) :
                       1'b1 // Unmapped IF addr -> immediate error rsp next cycle

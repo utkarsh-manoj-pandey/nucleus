@@ -1,108 +1,127 @@
-# Nucleus CPU SoC — Industrial Work Breakdown Structure & Progress (`PROGRESS.md`)
+# Nucleus — Progress, History & Roadmap
 
-**Revision:** `v1.1` | **Last Updated:** `2026-12-13`
-**Ecosystem Stack:** [manuscript](file:///home/utkarsh/manuscript) (`MS32 v1.0.0`) → **Nucleus** (`/home/utkarsh/nucleus`) → [plasma](file:///home/utkarsh/plasma) (`Plasma RTOS`)
-
----
-
-## 1. Executive WBS Progress Matrix
-
-| WBS | Package | Key Deliverables | Status | Verification Proof & Next Step |
-| :--- | :--- | :--- | :--- | :--- |
-| **WBS 1** | Ecosystem Licensing, Governance & GitHub Automation | [LICENSE](file:///home/utkarsh/nucleus/LICENSE) (`SHL-2.1`), [NOTICE](file:///home/utkarsh/nucleus/NOTICE), [.gitignore](file:///home/utkarsh/nucleus/.gitignore), [push_to_github.py](file:///home/utkarsh/nucleus/push_to_github.py), [Makefile](file:///home/utkarsh/nucleus/Makefile), [ci.yml](file:///home/utkarsh/nucleus/.github/workflows/ci.yml) | `[x]` Done | Verified via `pytest` governance tests + `python3 push_to_github.py --dry-run` (`80` source files cleanly staged, `0` build artifacts leaked) |
-| **WBS 2** | Manuscript ↔ Nucleus ISA Contract Sync | [sync_manuscript.py](file:///home/utkarsh/nucleus/scripts/sync_manuscript.py), [ms32_isa_pkg.sv](file:///home/utkarsh/nucleus/rtl/include/ms32_isa_pkg.sv), [ms32_decoder_ref.sv](file:///home/utkarsh/nucleus/rtl/include/ms32_decoder_ref.sv), [ms32_decoder_sva.svh](file:///home/utkarsh/nucleus/rtl/include/ms32_decoder_sva.svh), `sw/include/*` | `[x]` Done | Rebuilt headers + firmware (`make sync` exit `0`); contract equivalence passes in `test_manuscript_contract_sync.py` |
-| **WBS 3** | `MS32IMAB_Zfx` (+ `F`) CPU Core Silicon | `9` RTL modules in [rtl/core/](file:///home/utkarsh/nucleus/rtl/core/ms32_core.sv) implementing `146` insns, `58` CSRs, `12` exceptions | `[x]` RTL Built | Static block balance + all `58` CSRs verified in RTL; **pending live Verilator/Icarus differential cosim** |
-| **WBS 4** | Memories, Crossbar & FPGA-Neutral Bus Bridges | `BOOT_ROM` (`16 KB`), `ITCM/DTCM` (`64/96 KB` TDP), `nucleus_interconnect`, `nucleus_wb_bridge`, `nucleus_axi4lite_bridge` | `[x]` RTL Built | Structural checks pass + SymbiYosys formal bridge written; **pending `sby`/sim execution** |
-| **WBS 5** | Integrated Single-Chip Peripherals (`11` blocks) | `UART0`, `GPIO`, `SPI0/XIP`, `I2C0`, `DMA0`, `WDT`, `TIMER_PWM`, `CRC_TRNG`, `HIL_LINK`, `SYSCTRL`, `SDRAM`, [nucleus_soc_top.sv](file:///home/utkarsh/nucleus/rtl/soc/nucleus_soc_top.sv) | `[x]` RTL Built | Structural checks pass + [tb_periph_suite.sv](file:///home/utkarsh/nucleus/tb/tb_periph_suite.sv) written; **pending `iverilog` + `vvp` run** |
-| **WBS 6** | Generic FPGA Wrappers & 2 × Tang Primer 25K Flows | [top_generic_wb.sv](file:///home/utkarsh/nucleus/fpga/generic_wishbone/top_generic_wb.sv), [top_generic_axi.sv](file:///home/utkarsh/nucleus/fpga/generic_axi4lite/top_generic_axi.sv), [top_tang_primer_25k.sv](file:///home/utkarsh/nucleus/fpga/tang_primer_25k/top_tang_primer_25k.sv), `.cst`, `.sdc`, `build_gowin.tcl`, `build_oss_gw5a.sh` | `[x]` Ready | All `.cst` `IO_LOC` pins & `build_gowin.tcl` files match `top_tang_primer_25k` via pytest; **pending `gw_sh` / `yosys` bitstream build** |
-| **WBS 7** | Stage-0 Boot ROM (CRC-32), BSP & C99 HAL Drivers | [boot_rom_stage0.s](file:///home/utkarsh/nucleus/sw/bootrom/boot_rom_stage0.s), [crt0.s](file:///home/utkarsh/nucleus/sw/bsp/crt0.s), [trap_vector.s](file:///home/utkarsh/nucleus/sw/bsp/trap_vector.s), [nucleus_mmap.h](file:///home/utkarsh/nucleus/sw/bsp/nucleus_mmap.h), `6` C99 drivers, [soc_isa_diag.s](file:///home/utkarsh/nucleus/sw/tests/soc_isa_diag.s) | `[x]` Done | Boot ROM CRC-32 primary + corrupt fallback + `soc_isa_diag.s` PASS on Golden ISS; C99 HAL passes `gcc -Wall -Wextra -Werror` |
-| **WBS 8** | Formal Harnesses, Simulation Benches & Industrial Docs | `2` SymbiYosys formal decks, `3` SV testbenches, `4` TRM manuals in `docs/`, `README.md`, `PROGRESS.md` | `[x]` Built | Structurally checked in `pytest`; **pending `sby` / `verilator` / `iverilog` runs** |
-| **WBS 9** | Physical 2-Board Silicon Bring-Up & Plasma RTOS | Hardware flash on `2 × Tang Primer 25K Dock` + `/home/utkarsh/plasma` port (`Phase C`) | `[ ]` Open | Next major phase after EDA simulation & bitstream generation |
+**Current revision:** `v2.0` · **Updated:** 2026-12-21 · **ISA:** Manuscript-32 `v1.0.1`
+**Stack:** [Manuscript](https://github.com/utkarsh-manoj-pandey/manuscript) (ISA + golden model) → **Nucleus** (SoC) → [Plasma](https://github.com/utkarsh-manoj-pandey/plasma) (RTOS)
 
 ---
 
-## 2. Detailed RTL, Firmware & Verification Inventory
+## 1. Status at a glance
 
-### 2.1 Processor Core Modules (`rtl/core/`)
-
-| File | Function | Key Features Implemented |
+| Work package | Status | Evidence |
 | :--- | :--- | :--- |
-| [ms32_core.sv](file:///home/utkarsh/nucleus/rtl/core/ms32_core.sv) | 5-Stage Scalar Pipeline Top | `IF->ID->EX->MEM->WB`, fetch skid buffer, `ms32_decoder_ref` + SVA include, `OP_DSP_R` fixed guard, EX→EX & MEM→EX forwarding, load-use interlock, `a0` halt shadow, drained `wb_irq_fire`, `LR.W/SC.W` + DMA write snoop, locked `AMO*.W` FSM, `WFI`, `wb_*` trace port |
-| [ms32_regfile.sv](file:///home/utkarsh/nucleus/rtl/core/ms32_regfile.sv) | `2R1W` `32×32` GPR File | Distributed S-SRAM inference, hardwired `r0=0`, write-first bypass, single-cycle `r2/sp` shadow (`KSP`/`USP`) for `AUTO_SP_SWAP` |
-| [ms32_alu_shift.sv](file:///home/utkarsh/nucleus/rtl/core/ms32_alu_shift.sv) | `I` + `B` Combinational Unit | All `I` ops + barrel shifter + `clz`, `ctz`, `popcnt`, `rev`, `bitrev`, `sext.*`, `zext.h`, `rol`, `ror*`, `andn`, `orn`, `xnor`, `min/max*`, `bset*/bclr*/binv*/bext*`, `bfextu/s` |
-| [ms32_mul_dsp.sv](file:///home/utkarsh/nucleus/rtl/core/ms32_mul_dsp.sv) | `M` + `20` `Zfx` DSP Unit | 2-cycle `4 × 18×18` multiplier + saturating/SIMD16 ops + 64-bit `ACC` (`macc*`, `msub*`, `clracc`, `mfacclo/hi`, `mtacclo/hi`) + `mem_stall_i` freeze |
-| [ms32_divider.sv](file:///home/utkarsh/nucleus/rtl/core/ms32_divider.sv) | Constant-Time Divider | Deterministic `32`-cycle radix-2 engine (`div`, `divu`, `rem`, `remu`) with `/0` & `INT_MIN/-1` hardware semantics + `mem_stall_i` hold |
-| [ms32_fpu.sv](file:///home/utkarsh/nucleus/rtl/core/ms32_fpu.sv) | Parameterized `F` Unit | `ENABLE_FPU`-gated IEEE-754 single-precision unit (all `22` `F` ops + `32×32` FPR + `FCSR` flags; `0` area when `ENABLE_FPU=0`) |
-| [ms32_mpu.sv](file:///home/utkarsh/nucleus/rtl/core/ms32_mpu.sv) | 8-Region Hardware MPU | `256 B` Base+Limit matching (`0x080..0x098`), `Region 0` lowest-index override, irreversible `LOCK` bits, WB fault capture |
-| [ms32_clic.sv](file:///home/utkarsh/nucleus/rtl/core/ms32_clic.sv) | 32-Line CLIC + 64-Bit Timer | `PRIO_THRESH` dynamic arbitration, `IRQ0` (`TIME>=TIMECMP`), `IRQ1` (`IRQ_SW`), `IRQ2..31` peripheral/ext lines, `WFI` wake |
-| [ms32_triggers.sv](file:///home/utkarsh/nucleus/rtl/core/ms32_triggers.sv) | Hardware Debug Triggers | `4` address watchpoints (`tselect`, `tdata1..3`) matching IF fetch & MEM load/store into `EXC_BREAKPOINT` or debug halt |
+| ISA contract: Nucleus generated from and synced to MS32 v1.0.1 | ✅ Done | `make sync`; contract tests in `tests/test_manuscript_contract_sync.py` |
+| CPU core, `MS32IMAB_Zfx`, all v1.0.1 clarifications C-01…C-17 | ✅ Verified in simulation | Lockstep co-simulation, directed tests per clause ([verification](docs/VERIFICATION_AND_SIGNOFF.md)) |
+| SoC: memories, interconnect, 11 peripherals | ✅ Verified in simulation | Lockstep (CPU-visible behaviour), `make sim_periph` |
+| Formal proofs | ✅ 4/4 pass | `make formal` |
+| Boot ROM v2.0 (flash + serial boot) | ✅ Verified | Golden-ISS tests (6) + real ROM booting on the RTL in lockstep |
+| Open-source FPGA flow for Tang Primer 25K | ✅ Bitstream builds and meets timing at a 12.5 MHz SoC clock (16.7 MHz achieved) | `make oss_gowin` |
+| Physical bring-up on Tang Primer 25K | ⏳ Next | Needs a board on the bench: `make flash`, `make load` |
+| `F` extension in lockstep | ⏳ Planned | Golden FP model must first be shown bit-exact |
+| Plasma RTOS port | ⏳ Planned | Builds on the verified trap/MPU/timer behaviour |
 
-### 2.2 Peripherals, Memories, Crossbar & Bridges (`rtl/mem/`, `rtl/bus/`, `rtl/periph/`, `rtl/soc/`)
+## 2. Release history
 
-| Block | Module | Window / Size | Industrial Additions Beyond Baseline |
-| :--- | :--- | :--- | :--- |
-| On-chip ROM / TCM | `nucleus_boot_rom`, `nucleus_tcm_ram` | `16 KB` ROM / `64` or `96 KB` TDP | Power-of-2 B-SRAM inference for zero-wait dual-port access |
-| Crossbar & Bridges | `nucleus_interconnect`, `nucleus_wb_bridge`, `nucleus_axi4lite_bridge` | `3`-Master Arbiter / WB B4 / AXI4-Lite | DMA `dmem_lock_i` atomic guard, `snoop_wr_valid`, slow-bus arb guard, `BUS_TIMEOUT_CYCLES` watchdog |
-| Console / Debug Exit | [periph_uart.sv](file:///home/utkarsh/nucleus/rtl/periph/periph_uart.sv) | `0xF000_0000` (`IRQ2`) + `0x0FFC` | Added internal TX→RX `LOOPBACK_EN` BIST (`CTRL[2]`) and live `FIFO_LEVEL` (`0x14`) |
-| Digital I/O & XIP/I2C | `periph_gpio`, `periph_spi_xip`, `periph_i2c` | `0xF000_1000`..`3000` (`IRQ3..5`) | 2-FF GPIO input sync, `0x03` 8 MB XIP Flash reader, open-drain I2C FSM |
-| DMA Master | [periph_dma.sv](file:///home/utkarsh/nucleus/rtl/periph/periph_dma.sv) | `0xF000_4000` (`IRQ6`) | Coordinates `snoop_wr_valid` and `dmem_lock_i` cleanly across TCM/SDRAM/XIP |
-| **Windowed Watchdog** | [periph_wdt.sv](file:///home/utkarsh/nucleus/rtl/periph/periph_wdt.sv) | `0xF000_5000` (`IRQ8`) | **New:** Key-protected (`"UNLK"`/`"WDT1"`), windowed guard, half-timeout pre-warning IRQ8, irreversible `LOCK`, hard reset |
-| **4-Ch PWM Timer** | [periph_timer_pwm.sv](file:///home/utkarsh/nucleus/rtl/periph/periph_timer_pwm.sv) | `0xF000_6000` (`IRQ9`) | **New:** 16-bit prescaler, 32-bit edge/center-aligned counter, `4` independent `pwm_o[3:0]` channels w/ polarity & CC IRQs |
-| **CRC-32 & Entropy RNG** | [periph_crc_trng.sv](file:///home/utkarsh/nucleus/rtl/periph/periph_crc_trng.sv) | `0xF000_7000` | **New:** Single-cycle 8/32-bit IEEE 802.3 CRC-32 (`0xEDB88320`) + whitened 64-bit PRNG/entropy sampler |
-| **Dual-Board HIL** | [periph_hil_link.sv](file:///home/utkarsh/nucleus/rtl/periph/periph_hil_link.sv) | `0xF000_8000` (`IRQ7`) | Upgraded with `RX_PKT_CNT` (`0x14`), `ERR_CNT` (`0x18`), & bit-8 W1C `RX_OVERRUN` |
-| **System Control & SDRAM** | [periph_sysctrl.sv](file:///home/utkarsh/nucleus/rtl/periph/periph_sysctrl.sv), `periph_sdram_ctrl` | `0xF000_F000` / `0x2000_0000` | Upgraded `SYSCTRL` w/ WDT reset cause (`2`), `SOC_CAPABILITY`, `UPTIME_US`, & warm-reset persistent `RESET_SCRATCH` |
+### v2.0 — 2026-12-21: "verified, and fits the board"
 
----
+v1.1 had all the RTL written, but the core had **never been simulated** and no bitstream had
+ever been built (see the honest coverage boundary of v1.1 below). v2.0 closes that gap.
 
-## 3. Issues Caught & Engineering Fixes Applied
+**Verification infrastructure (new)**
+- `scripts/lockstep_cosim.py`: lockstep co-simulation of the RTL against the Manuscript golden
+  ISS on every retired instruction, with interrupt injection and timing-dependent value
+  adoption (the method used by Ibex/CVA6 with Spike).
+- `scripts/run_regression.py`: parallel regression (directed tests, Manuscript demos, the real
+  boot ROM booting from flash, constrained-random programs); also verifies the `MUL_FAST=1`
+  multiplier.
+- Directed tests in `sw/tests/isa/`: traps/CSR rules/privilege, interrupts/WFI/timer, MPU
+  isolation, arithmetic corner cases.
+- Formal decks repaired and passing (they could not run before).
+- CI now runs lint, the peripheral bench, the lockstep regression with 100 random programs,
+  formal proofs, and the full FPGA build.
 
-1. **Upstream Manuscript Identifier Space (`MMIO_UART0     _BASE`):** Intercepted inside [scripts/sync_manuscript.py](file:///home/utkarsh/nucleus/scripts/sync_manuscript.py) via `_sanitize_sv_pkg()` and guarded continuously by `pytest` without touching `/home/utkarsh/manuscript`.
-2. **Multi-Cycle DSP & Divider Stall Hazard:** Fixed `ms32_mul_dsp` and `ms32_divider` state machines to freeze properly under downstream `mem_stall_i` backpressure.
-3. **Boot ROM Little-Endian `"MS32"` Header (`0x4D533332` → `0x3233534D`):** Fixed word byte-order mismatch in [boot_rom_stage0.s](file:///home/utkarsh/nucleus/sw/bootrom/boot_rom_stage0.s) and confirmed runtime dynamic `BAUD_DIV = 434` (`50 MHz / 115200`) on `ManuscriptSimulator`.
-4. **Boot ROM Unimplemented CRC-32 & Immediate Inversion Fix:** Upgraded [boot_rom_stage0.s](file:///home/utkarsh/nucleus/sw/bootrom/boot_rom_stage0.s) from magic+size check to full IEEE 802.3 CRC-32 digest + ITCM bounds + aligned entry validation, replacing invalid signed `xori -1` with single-cycle `nor t2, t2, zero`.
-5. **`HIL_LINK` Status Bit Alignment:** Fixed bit-field packing in [periph_hil_link.sv](file:///home/utkarsh/nucleus/rtl/periph/periph_hil_link.sv) so `RX_OVERRUN` sits cleanly at bit `[8]` matching `HIL_STS_RX_OVERRUN` (`1 << 8`).
-6. **`soc_isa_diag.s` Trap Privilege Drop (`0x10` → `0x11`):** Caught during Golden ISS validation that writing `0x10` to `psw` cleared `PSW.PRIV` one cycle before `eret`, trapping on `EXC_PRIV_VIOLATION (9)`. Fixed to `0x11` (`PRIV=1 | AUTO_SP_SWAP=1`) and verified `exit_code == 0`.
-7. **Verilator `UNOPTFLAT` Combinational Loop & Lint Hygiene:** Fixed circular combinational feedback on `wb_redirect` → `id_valid` → `pipeline_drained_for_irq` → `wb_irq_fire` in [ms32_core.sv](file:///home/utkarsh/nucleus/rtl/core/ms32_core.sv) by evaluating registered `id_has_buffered_op` directly; cleaned all `UNUSEDSIGNAL` and width warnings across core, memories, interconnect, and peripherals, and added `@mkdir -p build` to [Makefile](file:///home/utkarsh/nucleus/Makefile) for CI simulation targets.
-8. **GitHub Auto-Identity & Repository About Sync ([push_to_github.py](file:///home/utkarsh/nucleus/push_to_github.py)):** Added `gh api user` automatic local `user.name`/`user.email` resolution, unborn-branch `symbolic-ref` handling, deterministic `owner/repo` lookup, and `gh repo edit` + topic sync populating GitHub's About sidebar (`description`, `homepage`, `topics`).
-9. **WDT Self-Reset Async Glitch & Icarus Simulation Verification ([periph_sysctrl.sv](file:///home/utkarsh/nucleus/rtl/periph/periph_sysctrl.sv)):** Caught via live CI `iverilog`/`vvp` simulation of [tb_periph_suite.sv](file:///home/utkarsh/nucleus/tb/tb_periph_suite.sv) that combinational `soft_reset_req_o || wdt_reset_req_i` cleared `periph_wdt` asymmetrically before `u_sysctrl` sampled the reset cause. Fixed `soft_reset_req_o` to originate strictly from POR-domain `soft_rst_cnt_q` loaded on `wdt_reset_req_i` rising edge.
+**Defects found and fixed: 20** (full table in
+[VERIFICATION_AND_SIGNOFF.md](docs/VERIFICATION_AND_SIGNOFF.md#5-findings-log)). Highlights:
+- **Security:** illegal and privileged instructions executed in User mode were silently
+  ignored instead of trapping (F-02).
+- **Security:** the hardware stack swap stored the wrong stack pointer on every
+  User↔Kernel transition (F-03).
+- **Board:** the reset button was wired with inverted polarity: on real hardware the SoC would
+  have stayed in reset forever (F-10). Flash pins and several others were wrong (F-11).
+- Atomics, DSP accumulator forwarding, CSR read addressing, `halt`, and the MS32 v1.0.1
+  rules C-03, C-13 and C-17 (F-01, F-04…F-09).
+- One ambiguity in the MS32 spec text (`bfexts` past bit 31) and one bug in Manuscript's
+  random program generator (F-12, F-17).
 
----
+**Fitting the Tang Primer 25K (new)**
+- The design did not fit: 72 of 56 block RAMs and about 6 000 LUTs of soft multipliers.
+- Open-source bitstream builds and **meets timing** (12.5 MHz SoC clock, 16.7 MHz achieved).
+- Banked single-port TCM (half the block RAM), compact iterative multiplier (`MUL_FAST=0`),
+  shared ALU datapath, MPU with a single evaluator and fetch-page cache, LUT4-only mapping
+  with Booth multipliers: **16 121 logic cells (70%) and 40/56 block RAMs** at 64 KB TCM.
+- Open-source flow rebuilt around yosys-slang (the old flow could not parse the RTL), with
+  hard failure on any synthesis, placement, routing or timing problem.
 
-## 4. Honest Verification Coverage Boundary
+**Board support (new)**
+- Every pin re-derived from Sipeed's examples and the LiteX board files; active-low buttons,
+  power-on reset stretcher, READY/DONE LEDs, on-module flash on its real MSPI pins, PMOD
+  J4/J5 HIL-Link with a pin-for-pin cable map, J6 for I²C/GPIO/PWM/board ID.
 
-### Directly Executed & Passing on Current Host (`2026-12-13`)
-- `python3 scripts/sync_manuscript.py --with-firmware` → **Exited `0`** (headers + Boot ROM + `6` Manuscript examples + linked `rtos_kernel_stack`).
-- `make hal_check` (`gcc -std=c99 -Wall -Wextra -Werror`) → **Exited `0`** across all `6` C99 peripheral drivers & BSP headers.
-- `pytest -v` → **`10 passed, 2 skipped` (`0` failed)**:
-  - Boot ROM CRC-32 primary flash boot + corrupt-CRC recovery fallback + empty flash `halt(1)` on Golden ISS
-  - `soc_isa_diag.s` full ISA (`M/B/Zfx/Atomics/MPU/AUTO_SP_SWAP/SYSCALL/EXC_MPU_FAULT`) on Golden ISS
-  - Manuscript `ms32_isa.json` contract equivalence across SV package & C/LD headers
-  - Structural SV hygiene (`36` modules balanced, all `58` CSRs present, Tang Primer 25K `.cst`/`.tcl` match, C99 HAL compile check, TRM docs + `push_to_github.py --dry-run`)
-- `python3 push_to_github.py --dry-run` → **Exited `0`** (`80` source files cleanly verified against `.gitignore`).
+**Software (new)**
+- Boot ROM v2.0: UART serial boot (bounds checked before any write, CRC-32 verified,
+  `OK`/`ERR` replies), TCM size read from hardware, serial-boot fallback instead of `halt`.
+- `scripts/nucleus_load.py` (`make load`): run any `.s` program on the board over USB.
+- `sw/examples/hello_serial.s`: first program for the board.
 
-### Skipped / Remaining (Pending EDA Tools & Physical Silicon)
-- **`test_rtl_cosim_when_simulator_installed` (SKIPPED)** & **`test_formal_decoder_and_mpu_when_sby_installed` (SKIPPED):** Neither `verilator`/`iverilog`+`vvp` nor `sby`+`z3` is installed on this host. Live SystemVerilog compilation (`make lint`, `make sim_periph`, `make cosim`, `make sim_hil`) and SymbiYosys formal proofs (`make formal`) have **not yet been executed**.
-- **Physical 2 × Tang Primer 25K Bring-Up (`make gowin` / `make oss_gowin`):** Pending Gowin EDA (`gw_sh`) or OSS CAD Suite (`yosys`+`nextpnr-himbaechel`+`gowin_pack`) + physical bench testing.
+**Manuscript changes made alongside** (in the Manuscript repo): generated decoder assertions
+are now immediate assertions (they work with open-source formal tools); the random program
+generator no longer produces non-terminating programs; the generated linker script matches
+the 64 KB TCM default. Manuscript's 340 tests pass.
 
----
+### v1.1 — 2026-12-13: first public release
+All RTL modules, peripherals, boot ROM v1.1, C99 HAL, documentation, and CI with Verilator
+lint and the peripheral bench. Honest coverage boundary at the time: the core had not been
+simulated, formal had not run, and no bitstream had been built. Fixes in that release
+included the WDT self-reset glitch in `periph_sysctrl`, boot ROM CRC-32 support, and the
+Verilator `UNOPTFLAT` loop.
 
-## 5. Remaining Release Checklist (Phase B.6 → Phase B.7 → Phase C)
+## 3. Work breakdown
 
-1. **Install Simulation & Formal Toolchain (Linux):**
-   ```bash
-   sudo pacman -S verilator iverilog yosys z3   # + OSS CAD Suite for sby & nextpnr-himbaechel
-   ```
-2. **Execute EDA Verification Gate:**
-   ```bash
-   make lint && make sim_periph && make cosim && make sim_hil && make formal && pytest -v
-   ```
-3. **Synthesize & Verify Timing on Tang Primer 25K (`20.000 ns` @ `50 MHz`):**
-   ```bash
-   make gowin   # or make oss_gowin
-   ```
-4. **Flash Both Tang Primer 25K Boards & Verify Dual-Board HIL:**
-   - Program `.fs` bitstream via `openFPGALoader -b tangprimer25k ...`
-   - Flash primary `.ms32x` image at SPI offset `0x200000` (and recovery image at `0x300000`)
-   - Connect USB-C UART (`115200 8N1`) to verify Stage-0 Boot ROM v1.1 banner & CRC-32 validation
-   - Strap Board #0 (`F10=GND`), Board #1 (`F10=3.3V`), cross-wire PMOD1 `HIL_LINK` (**common `GND` ONLY — never connect `3.3V`**), and run `dual_board_hil_pingpong`
-5. **Phase C — Plasma RTOS (`/home/utkarsh/plasma`):** Build `O(1)` `clz` preemptive kernel scheduler, MPU task sandboxes (`LOCK` kernel guard), lazy FPU switching, and dual-board `HIL_LINK` IPC on top of Nucleus C99 drivers and [trap_vector.s](file:///home/utkarsh/nucleus/sw/bsp/trap_vector.s).
+| WBS | Package | Status |
+| :--- | :--- | :--- |
+| 1 | Licensing, governance, CI, release scripts | ✅ |
+| 2 | Manuscript ↔ Nucleus contract sync | ✅ v1.0.1 |
+| 3 | CPU core | ✅ lockstep-verified |
+| 4 | Memories, interconnect, bridges | ✅ banked TCM, bank-conflict arbitration |
+| 5 | Peripherals (11) | ✅ bench + CPU-visible lockstep |
+| 6 | FPGA wrappers and Tang Primer 25K flows | ✅ open flow builds; Gowin IDE script updated |
+| 7 | Boot ROM, BSP, HAL | ✅ v2.0 with serial boot |
+| 8 | Formal, simulation benches, documentation | ✅ |
+| 9 | Physical two-board bring-up + Plasma RTOS | ⏳ next |
+
+## 4. FPGA results (open-source flow, `TCM_KB=64`)
+
+| Metric | Value |
+| :--- | :--- |
+| Logic (LUT4 + ALU) | 16 121 / 23 040 (70%) |
+| Flip-flops | 5 196 / 23 040 |
+| Block RAM | 40 / 56 |
+| LUT4 after packing / ALU / FF | 16 674 (72%) / 2 704 / 5 610 |
+| Placement and routing | `--placer-heap-beta 0.6 --router router2 --router2-alt-weights`; seeds 2 and 3 route with zero conflicts |
+| Timing | SoC clock 12.5 MHz (50 MHz ÷ 4, hard `CLKDIV`): **16.69 MHz achieved, PASS**, no hold violations |
+
+## 5. Remaining work & roadmap
+
+1. **50 MHz timing closure in the open flow**: pipeline the core's control chain (interrupt
+   → WB redirect → MPU → bus arbitration → stall → fetch request), which today limits the
+   open-source build to ~16.7 MHz.
+2. **Hardware bring-up** on two Tang Primer 25K Docks: serial boot, flash boot, HIL-Link
+   ping-pong, PWM/I²C/GPIO on PMOD J6.
+3. **Hard DSP multipliers** in the open flow (nextpnr already knows the GW5A `MULTALU27X18`
+   sites) to restore 2-cycle multiplies at lower LUT cost.
+4. **F extension** in lockstep once the golden FP model is bit-exact; FPU variant for larger
+   FPGAs.
+5. **Debug transport** (UART debug bridge or JTAG DTM) driving the existing halt/resume and
+   trigger logic, with `manuscript gdbserver` on the host.
+6. **Plasma RTOS** port on the verified trap, MPU and timer behaviour.
+7. Authenticated boot (a hash in hardware plus a signature check in the ROM) on top of the
+   existing CRC and bounds checks.

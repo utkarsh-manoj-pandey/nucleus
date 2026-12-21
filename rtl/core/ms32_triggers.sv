@@ -13,8 +13,9 @@ module ms32_triggers (
 
   // CSR access (0x7A0..0x7A3)
   input  logic        csr_we_i,
-  input  logic [11:0] csr_addr_i,
+  input  logic [11:0] csr_addr_i,   // WB-stage write address
   input  logic [31:0] csr_wdata_i,
+  input  logic [11:0] csr_raddr_i,  // EX-stage read address
   output logic [31:0] csr_rdata_o,
   output logic        csr_hit_o,
 
@@ -41,14 +42,14 @@ module ms32_triggers (
     if (!rst_ni) begin
       tselect_q <= 2'd0;
       for (int i = 0; i < 4; i++) begin
-        tdata1_q[i] <= 32'h0000_0000;
+        tdata1_q[i] <= 32'h2000_0000; // C-13: TYPE=2 mcontrol, no match enables
         tdata2_q[i] <= 32'h0000_0000;
         tdata3_q[i] <= 32'h0000_0000;
       end
     end else if (csr_we_i) begin
       case (csr_addr_i)
         CSR_TSELECT: tselect_q            <= csr_wdata_i[1:0];
-        CSR_TDATA1:  tdata1_q[tselect_q]  <= csr_wdata_i;
+        CSR_TDATA1:  tdata1_q[tselect_q]  <= csr_wdata_i & MS32_TDATA1_WRITABLE; // C-03
         CSR_TDATA2:  tdata2_q[tselect_q]  <= csr_wdata_i;
         CSR_TDATA3:  tdata3_q[tselect_q]  <= csr_wdata_i;
         default: ;
@@ -59,7 +60,7 @@ module ms32_triggers (
   always_comb begin
     csr_hit_o   = 1'b1;
     csr_rdata_o = 32'h0000_0000;
-    case (csr_addr_i)
+    case (csr_raddr_i)
       CSR_TSELECT: csr_rdata_o = {30'd0, tselect_q};
       CSR_TDATA1:  csr_rdata_o = tdata1_q[tselect_q];
       CSR_TDATA2:  csr_rdata_o = tdata2_q[tselect_q];

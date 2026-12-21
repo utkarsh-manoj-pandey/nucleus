@@ -1,73 +1,126 @@
 #!/usr/bin/env bash
-# Open-Source Gowin GW5A Synthesis & Place-and-Route Flow
-# Toolchain: yosys + nextpnr-himbaechel + gowin_pack + openFPGALoader
-# Usage: ./fpga/tang_primer_25k/build_oss_gw5a.sh [--flash]
+# =============================================================================
+# Nucleus SoC - open-source bitstream flow for the Sipeed Tang Primer 25K Dock
+# (GW5A-LV25MG121NC1/I0): Yosys (slang frontend) -> nextpnr-himbaechel -> gowin_pack
+#
+#   ./fpga/tang_primer_25k/build_oss_gw5a.sh            # full build
+#   SYNTH_ONLY=1 ./fpga/tang_primer_25k/build_oss_gw5a.sh   # synthesis + utilization only
+#   ./fpga/tang_primer_25k/build_oss_gw5a.sh --flash    # build, then load into SRAM over USB-JTAG
+#   ./fpga/tang_primer_25k/build_oss_gw5a.sh --flash-persist   # build, then write to SPI flash
+#
+# Environment: MANUSCRIPT_DIR (default ../manuscript), TCM_KB (64|96), SEED (P&R seed).
+# Tools: OSS CAD Suite (yosys + yosys-slang, nextpnr-himbaechel, gowin_pack, openFPGALoader).
+# =============================================================================
 set -euo pipefail
 
-ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-OUT_DIR="$ROOT_DIR/build/oss_gw5a"
-mkdir -p "$OUT_DIR"
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+OUT="${OUT_DIR:-$ROOT/build/oss_gw5a}"
+MANUSCRIPT_DIR="${MANUSCRIPT_DIR:-$ROOT/../manuscript}"
+TCM_KB="${TCM_KB:-64}"
+SEED="${SEED:-2}"   # seeds 2 and 3 verified to route and meet timing
+FREQ_MHZ="${FREQ_MHZ:-12.5}"   # SoC clock (top: 50 MHz / SYS_CLK_DIV=4)
+DEVICE="GW5A-LV25MG121NC1/I0"
+FAMILY="GW5A-25A"
+TOP="top_tang_primer_25k"
+SYNTH_EXTRA="${SYNTH_EXTRA:-}"   # extra synth_gowin flags (e.g. -nolutram)
+mkdir -p "$OUT"
 
-for tool in yosys nextpnr-himbaechel gowin_pack; do
-  if ! command -v "$tool" >/dev/null 2>&1; then
-    echo "error: '$tool' not found in PATH (install OSS CAD Suite)." >&2
-    exit 2
-  fi
-done
+need() { command -v "$1" >/dev/null 2>&1 || { echo "error: '$1' not found in PATH (install the OSS CAD Suite)" >&2; exit 2; }; }
+need yosys; need nextpnr-himbaechel; need gowin_pack
 
-echo "[1/4] Syncing Manuscript headers and Stage-0 Boot ROM..."
-python3 "$ROOT_DIR/scripts/sync_manuscript.py" --with-firmware
+echo "[1/5] Manuscript contract headers + Stage-0 Boot ROM image"
+python3 "$ROOT/scripts/sync_manuscript.py" --manuscript-dir "$MANUSCRIPT_DIR" --with-firmware >/dev/null
+BOOT_HEX="$ROOT/build/fw/bootrom.word.hex"
+[[ -f "$BOOT_HEX" ]] || { echo "error: $BOOT_HEX missing" >&2; exit 1; }
 
 SV_FILES=(
-  "$ROOT_DIR/rtl/include/ms32_isa_pkg.sv"
-  "$ROOT_DIR/rtl/include/ms32_decoder_ref.sv"
-  "$ROOT_DIR/rtl/core/ms32_regfile.sv"
-  "$ROOT_DIR/rtl/core/ms32_alu_shift.sv"
-  "$ROOT_DIR/rtl/core/ms32_mul_dsp.sv"
-  "$ROOT_DIR/rtl/core/ms32_divider.sv"
-  "$ROOT_DIR/rtl/core/ms32_fpu.sv"
-  "$ROOT_DIR/rtl/core/ms32_mpu.sv"
-  "$ROOT_DIR/rtl/core/ms32_clic.sv"
-  "$ROOT_DIR/rtl/core/ms32_triggers.sv"
-  "$ROOT_DIR/rtl/core/ms32_core.sv"
-  "$ROOT_DIR/rtl/mem/nucleus_boot_rom.sv"
-  "$ROOT_DIR/rtl/mem/nucleus_tcm_ram.sv"
-  "$ROOT_DIR/rtl/bus/nucleus_wb_bridge.sv"
-  "$ROOT_DIR/rtl/bus/nucleus_axi4lite_bridge.sv"
-  "$ROOT_DIR/rtl/bus/nucleus_interconnect.sv"
-  "$ROOT_DIR/rtl/periph/periph_uart.sv"
-  "$ROOT_DIR/rtl/periph/periph_gpio.sv"
-  "$ROOT_DIR/rtl/periph/periph_spi_xip.sv"
-  "$ROOT_DIR/rtl/periph/periph_i2c.sv"
-  "$ROOT_DIR/rtl/periph/periph_dma.sv"
-  "$ROOT_DIR/rtl/periph/periph_wdt.sv"
-  "$ROOT_DIR/rtl/periph/periph_timer_pwm.sv"
-  "$ROOT_DIR/rtl/periph/periph_crc_trng.sv"
-  "$ROOT_DIR/rtl/periph/periph_hil_link.sv"
-  "$ROOT_DIR/rtl/periph/periph_sysctrl.sv"
-  "$ROOT_DIR/rtl/periph/periph_sdram_ctrl.sv"
-  "$ROOT_DIR/rtl/soc/nucleus_soc_top.sv"
-  "$ROOT_DIR/fpga/common/rst_sync.sv"
-  "$ROOT_DIR/fpga/tang_primer_25k/top_tang_primer_25k.sv"
+  rtl/include/ms32_isa_pkg.sv rtl/include/ms32_decoder_ref.sv
+  rtl/core/ms32_regfile.sv rtl/core/ms32_alu_shift.sv rtl/core/ms32_mul_dsp.sv rtl/core/ms32_divider.sv
+  rtl/core/ms32_fpu.sv rtl/core/ms32_mpu.sv rtl/core/ms32_clic.sv rtl/core/ms32_triggers.sv rtl/core/ms32_core.sv
+  rtl/mem/nucleus_boot_rom.sv rtl/mem/nucleus_tcm_ram.sv
+  rtl/bus/nucleus_wb_bridge.sv rtl/bus/nucleus_axi4lite_bridge.sv rtl/bus/nucleus_interconnect.sv
+  rtl/periph/periph_uart.sv rtl/periph/periph_gpio.sv rtl/periph/periph_spi_xip.sv rtl/periph/periph_i2c.sv
+  rtl/periph/periph_dma.sv rtl/periph/periph_wdt.sv rtl/periph/periph_timer_pwm.sv rtl/periph/periph_crc_trng.sv
+  rtl/periph/periph_hil_link.sv rtl/periph/periph_sysctrl.sv rtl/periph/periph_sdram_ctrl.sv
+  rtl/soc/nucleus_soc_top.sv fpga/common/rst_sync.sv fpga/tang_primer_25k/gowin_prims.sv fpga/tang_primer_25k/top_tang_primer_25k.sv
 )
 
-echo "[2/4] Synthesizing Nucleus SoC for GW5A-25A with Yosys..."
-yosys -q -p "read_verilog -sv -I$ROOT_DIR/rtl/include -D SYNTHESIS ${SV_FILES[*]}; synth_gowin -family gw5a -top top_tang_primer_25k -json $OUT_DIR/nucleus.json"
+echo "[2/5] Yosys synthesis for $FAMILY (TCM_KB=$TCM_KB)"
+# booth: compact soft multipliers (no GW5A DSP inference in the open flow)
+# -nowidelut: plain LUT4 mapping, ~45% fewer LUTs than LUT5..LUT8 mux trees
+( cd "$ROOT" && yosys -m slang -q -l "$OUT/yosys.log" -p "
+  read_slang -Irtl/include -DSYNTHESIS --top $TOP -G TCM_KB=$TCM_KB -G BOOT_HEX_FILE=\"$BOOT_HEX\" ${SV_FILES[*]};
+  synth_gowin -family gw5a -nowidelut $SYNTH_EXTRA -top $TOP -run :coarse;
+  booth;
+  synth_gowin -family gw5a -nowidelut $SYNTH_EXTRA -top $TOP -run coarse: -json $OUT/nucleus.json;
+  tee -q -o $OUT/stat.txt stat" )
 
-echo "[3/4] Running nextpnr-himbaechel Place & Route..."
-nextpnr-himbaechel \
-  --json "$OUT_DIR/nucleus.json" \
-  --write "$OUT_DIR/nucleus_pnr.json" \
-  --device GW5A-LV25MG121NES \
-  --vopt family=GW5A-25A \
-  --vopt cst="$ROOT_DIR/fpga/tang_primer_25k/tang_primer_25k.cst" \
-  --freq 50 \
-  --report "$OUT_DIR/pnr_report.json"
+python3 - "$OUT/stat.txt" "$OUT/utilization.txt" <<'PY'
+import re, sys
+cells = {}
+for line in open(sys.argv[1]):
+    m = re.match(r"\s+(\d+)\s+([A-Za-z0-9_$]+)\s*$", line)
+    if m:
+        cells[m.group(2)] = cells.get(m.group(2), 0) + int(m.group(1))
+lut  = sum(v for k, v in cells.items() if re.fullmatch(r"LUT[1-4]", k))
+alu  = cells.get("ALU", 0)
+ff   = sum(v for k, v in cells.items() if k.startswith("DFF"))
+bram = sum(cells.get(k, 0) for k in ("DPB", "DPX9B", "SDPB", "SDPX9B", "SP", "SPX9", "pROM", "pROMX9"))
+lram = cells.get("RAM16SDP4", 0)
+rows = [("Logic (LUT4 + ALU)", lut + alu, 23040), ("  of which LUT4", lut, None), ("  of which ALU", alu, None),
+        ("Flip-flops", ff, 23040), ("Block RAM (18 Kbit)", bram, 56), ("LUT-RAM (RAM16SDP4)", lram, None)]
+with open(sys.argv[2], "w") as fh:
+    fh.write("Nucleus SoC on GW5A-LV25 (Tang Primer 25K) - post-synthesis utilization\n")
+    for name, used, cap in rows:
+        pct = f"{100.0 * used / cap:5.1f}%" if cap else ""
+        fh.write(f"  {name:<24} {used:>6}" + (f" / {cap:<6} {pct}" if cap else "") + "\n")
+print(open(sys.argv[2]).read(), end="")
+if bram > 56 or lut + alu > 23040:
+    sys.exit("error: design does not fit the GW5A-25")
+PY
 
-echo "[4/4] Packing GW5A bitstream..."
-gowin_pack -d GW5A-25A -o "$OUT_DIR/nucleus_tang_primer_25k.fs" "$OUT_DIR/nucleus_pnr.json"
-echo "Bitstream generated: $OUT_DIR/nucleus_tang_primer_25k.fs"
-
-if [[ "${1:-}" == "--flash" ]]; then
-  openFPGALoader -b tangprimer25k "$OUT_DIR/nucleus_tang_primer_25k.fs"
+if [[ "${SYNTH_ONLY:-0}" == "1" ]]; then
+  echo "SYNTH_ONLY=1: stopping after synthesis ($OUT/utilization.txt)"
+  exit 0
 fi
+
+echo "[3/5] nextpnr-himbaechel place & route ($FREQ_MHZ MHz SoC clock, seed $SEED; takes a while)"
+# --placer-heap-beta 0.6: spread cells (the default density target fails to legalize this
+#   design next to 40 BSRAMs, and 0.6 routes best); router2 with --router2-alt-weights:
+#   the only router setting that converges on this design (router1 and default router2 stall).
+if ! nextpnr-himbaechel \
+  --json "$OUT/nucleus.json" \
+  --write "$OUT/nucleus_pnr.json" \
+  --device "$DEVICE" \
+  --vopt family="$FAMILY" \
+  --vopt cst="$ROOT/fpga/tang_primer_25k/tang_primer_25k.cst" \
+  --freq "$FREQ_MHZ" --seed "$SEED" \
+  --placer-heap-beta 0.6 --router router2 --router2-alt-weights \
+  --report "$OUT/pnr_report.json" \
+  -l "$OUT/nextpnr.log" >"$OUT/nextpnr.stdout" 2>&1; then
+  grep -E "ERROR" "$OUT/nextpnr.log" | head -5 >&2
+  echo "error: nextpnr failed (full log: $OUT/nextpnr.log)" >&2
+  exit 1
+fi
+grep -E "^Info:\s+(LUT4|ALU|DFF|BSRAM|IOB|RAM16SDP4):" "$OUT/nextpnr.log" | head -6
+
+python3 - "$OUT/pnr_report.json" <<'PY'
+import json, sys
+rep = json.load(open(sys.argv[1]))
+ok = True
+for clk, d in rep.get("fmax", {}).items():
+    ach, con = d.get("achieved", 0.0), d.get("constraint", 0.0)
+    print(f"  clock {clk}: achieved {ach:.2f} MHz, required {con:.2f} MHz -> {'PASS' if ach >= con else 'FAIL'}")
+    ok &= ach >= con
+sys.exit(0 if ok else "error: timing not met (try another SEED=)")
+PY
+
+echo "[4/5] gowin_pack (MSPI, READY and DONE pins released as user I/O)"
+gowin_pack -d "$FAMILY" --mspi_as_gpio --ready_as_gpio --done_as_gpio \
+  -o "$OUT/nucleus_tang_primer_25k.fs" "$OUT/nucleus_pnr.json"
+echo "[5/5] Bitstream: $OUT/nucleus_tang_primer_25k.fs"
+
+case "${1:-}" in
+  --flash)         openFPGALoader -b tangprimer25k "$OUT/nucleus_tang_primer_25k.fs" ;;
+  --flash-persist) openFPGALoader -b tangprimer25k -f "$OUT/nucleus_tang_primer_25k.fs" ;;
+esac

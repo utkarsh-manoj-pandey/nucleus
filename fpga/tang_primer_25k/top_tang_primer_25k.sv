@@ -1,6 +1,20 @@
 // =============================================================================
-// Nucleus 32-bit CPU SoC - Sipeed Tang Primer 25K Dock (GW5A-LV25MG121) Top
-// Dual-board HIL capable: connect PMOD1 crossed + common GND (never 3.3V!)
+// Nucleus 32-bit CPU SoC - Sipeed Tang Primer 25K Dock Board Top (GW5A-LV25MG121)
+//
+// Every pin used here is cross-checked against Sipeed's own constraint files
+// (github.com/sipeed/TangPrimer-25K-example) and the LiteX board definition
+// (litex-boards: sipeed_tang_primer_25k.py + extensions/sipeed.py).
+//
+//   E2        50 MHz oscillator
+//   H11 / H10 Dock buttons S1 / S2 (active-low, board pull-up)  S1 = reset
+//   B3  / C3  BL616 USB-C UART RX / TX (115200 8N1)
+//   E8  / D7  READY / DONE LEDs (dual-purpose config pins, active-low)
+//   E6 E7 D6 E5 D5 E4  On-module SPI NOR flash CS/SCK/MOSI/MISO/WP/HOLD (MSPI pins)
+//   PMOD J4   HIL-Link TX   (pin n of J4 on board A -> pin n of J5 on board B)
+//   PMOD J5   HIL-Link RX
+//   PMOD J6   I2C0, GPIO[4:1], PWM0, board-ID strap
+//   J3 header Optional Sipeed 32 MB SDR SDRAM module (ENABLE_SDRAM=1)
+//
 // License: Solderpad Hardware License v2.1 (SPDX: Apache-2.0 WITH SHL-2.1)
 // =============================================================================
 
@@ -8,94 +22,123 @@
 `define TOP_TANG_PRIMER_25K_SV
 
 module top_tang_primer_25k #(
-  parameter int unsigned CLK_FREQ_HZ   = 50_000_000,
-  parameter int          TCM_KB        = 96,
+  parameter int unsigned SYS_CLK_DIV   = 4,            // 1, 2 or 4: SoC clock = 50 MHz / SYS_CLK_DIV
+  parameter int unsigned CLK_FREQ_HZ   = 50_000_000 / SYS_CLK_DIV,
+  parameter int          TCM_KB        = 64,   // 64 KB leaves 16 of 56 BSRAMs free; 96 also fits
   parameter bit          ENABLE_FPU    = 1'b0,
   parameter bit          ENABLE_SDRAM  = 1'b0,
-  parameter string       BOOT_HEX_FILE = "bootrom.word.hex"
+  parameter string       BOOT_HEX_FILE = "build/fw/bootrom.word.hex"
 ) (
   input  logic        clk_50m_i,
-  input  logic        btn_s1_i,          // S1 (H11): Active-high Reset button
-  input  logic        btn_s2_i,          // S2 (H10): User Button -> GPIO[0]
-  input  logic        board_id_strap_i,  // 0=Board #0 (GND), 1=Board #1 (3.3V)
+  input  logic        btn_s1_ni,         // S1: reset (active-low)
+  input  logic        btn_s2_ni,         // S2: user button -> GPIO[0] (reads 1 when pressed)
 
-  // USB-C BL616 UART Console (B3=RX, C3=TX)
   output logic        uart_tx_o,
   input  logic        uart_rx_i,
 
-  // Status LEDs (Active-low or board-dependent)
-  output logic        led_heartbeat_o,
-  output logic        led_halted_o,
+  output logic        led_ready_no,      // heartbeat (blinks while the core runs)
+  output logic        led_done_no,       // lit when the core has halted or is in debug halt
 
-  // On-Board 64-Mbit (8 MB) SPI NOR Flash
+  output logic        flash_cs_no,
   output logic        flash_sck_o,
   output logic        flash_mosi_o,
   input  logic        flash_miso_i,
-  output logic        flash_cs_no,
+  output logic        flash_wp_no,       // held high: never write-protect asserted by the SoC
+  output logic        flash_hold_no,     // held high: never pause the flash
 
-  // PMOD1 Crossed Dual-Board HIL Link
+  // PMOD J4: HIL-Link transmit
   output logic        hil_tx_clk_o,
   output logic [3:0]  hil_tx_data_o,
   output logic        hil_tx_valid_o,
+  // PMOD J5: HIL-Link receive
   input  logic        hil_rx_clk_i,
   input  logic [3:0]  hil_rx_data_i,
   input  logic        hil_rx_valid_i,
 
-  // PMOD2 General-Purpose I/O + I2C
-  inout  wire  [3:0]  pmod_gpio_io,
+  // PMOD J6: I2C0, GPIO[4:1], PWM0 and the board-ID strap
   inout  wire         i2c_scl_io,
   inout  wire         i2c_sda_io,
+  inout  wire  [3:0]  pmod_gpio_io,
+  output logic        pwm0_o,
+  input  logic        board_id_strap_i,  // open = board #0, jumper to 3V3 = board #1
 
-  // Optional 40-pin Dock SDRAM Header (used when ENABLE_SDRAM=1)
+  // J3: optional Sipeed SDR SDRAM module (CKE and DQM are tied on the module)
   output logic        sdram_clk_o,
-  output logic        sdram_cke_o,
   output logic        sdram_cs_no,
   output logic        sdram_ras_no,
   output logic        sdram_cas_no,
   output logic        sdram_we_no,
   output logic [1:0]  sdram_ba_o,
   output logic [12:0] sdram_addr_o,
-  output logic [1:0]  sdram_dqm_o,
   inout  wire  [15:0] sdram_dq_io
 );
 
-  logic sys_clk, pll_lock, rst_sync_n;
+  // SoC clock. The open-source GW5A flow currently closes timing at ~17 MHz (the core's
+  // control path is one long combinational chain; see docs/FPGA_BRINGUP_AND_HIL_GUIDE.md),
+  // so the board build divides the 50 MHz crystal by 4 -> 12.5 MHz with a hard CLKDIV.
+  logic sys_clk, rst_sync_n;
+  generate
+    if (SYS_CLK_DIV == 1) begin : g_div1
+      assign sys_clk = clk_50m_i;
+    end else begin : g_clkdiv
+      // Gowin hard clock divider: the output is a real clock network (no skew, no hold
+      // problems), unlike a flip-flop-generated clock.
+      CLKDIV #(.DIV_MODE(SYS_CLK_DIV == 2 ? "2" : "4")) u_clkdiv (
+        .HCLKIN (clk_50m_i),
+        .RESETN (1'b1),
+        .CALIB  (1'b0),
+        .CLKOUT (sys_clk)
+      );
+    end
+  endgenerate
 
-  // Baseline 50 MHz system clock (hook Gowin PLL_ADV here for 75/81/100 MHz)
-  assign sys_clk  = clk_50m_i;
-  assign pll_lock = 1'b1;
+  // Power-on reset stretcher: holds reset for 2^16 cycles (1.3 ms) after configuration
+  // so the SPI flash and BL616 UART bridge are ready before the boot ROM talks to them.
+  logic [16:0] por_cnt_q = 17'd0;
+  always_ff @(posedge sys_clk) begin
+    if (!por_cnt_q[16]) por_cnt_q <= por_cnt_q + 17'd1;
+  end
 
   rst_sync u_rst_sync (
     .clk_i        (sys_clk),
-    .async_rst_ni (~btn_s1_i),
-    .pll_lock_i   (pll_lock),
+    .async_rst_ni (btn_s1_ni),        // S1 is active-low: released = 1 = run
+    .pll_lock_i   (por_cnt_q[16]),
     .rst_sync_no  (rst_sync_n)
   );
 
-  // Heartbeat LED counter (~1.5 Hz @ 50 MHz)
+  // 2-FF synchronizers for asynchronous inputs that are not already synchronized in RTL
+  logic [1:0] btn_s2_sync_q, strap_sync_q;
+  always_ff @(posedge sys_clk) begin
+    btn_s2_sync_q <= {btn_s2_sync_q[0], ~btn_s2_ni};
+    strap_sync_q  <= {strap_sync_q[0], board_id_strap_i};
+  end
+
   logic [24:0] hb_cnt_q;
   always_ff @(posedge sys_clk or negedge rst_sync_n) begin
     if (!rst_sync_n) hb_cnt_q <= 25'd0;
     else             hb_cnt_q <= hb_cnt_q + 25'd1;
   end
-  assign led_heartbeat_o = hb_cnt_q[24] ^ soc_pwm[0];
 
-  // Bidirectional GPIO, I2C, and SDRAM tristates
   logic [31:0] gpio_in, gpio_out, gpio_oe;
   logic [3:0]  spi_cs_n;
   logic        i2c_scl_o, i2c_scl_oen, i2c_sda_o, i2c_sda_oen;
   logic [15:0] sdram_dq_o;
-  logic        sdram_dq_oe;
+  logic        sdram_dq_oe, sdram_cke_unused;
+  logic [1:0]  sdram_dqm_unused;
   logic [3:0]  soc_pwm;
-  logic        soc_halted, wdt_reset_req;
+  logic        soc_halted, dbg_halted, wdt_reset_req;
 
-  assign flash_cs_no  = spi_cs_n[0];
-  assign led_halted_o = soc_halted;
-  assign sdram_clk_o  = ENABLE_SDRAM ? ~sys_clk : 1'b0;
+  assign led_ready_no  = ~(hb_cnt_q[22] & ~soc_halted);   // ~1.5 Hz blink at 12.5 MHz while running
+  assign led_done_no   = ~(soc_halted | dbg_halted);
+  assign flash_cs_no   = spi_cs_n[0];
+  assign flash_wp_no   = 1'b1;
+  assign flash_hold_no = 1'b1;
+  assign pwm0_o        = soc_pwm[0];
+  assign sdram_clk_o   = ENABLE_SDRAM ? ~sys_clk : 1'b0;
 
-  assign gpio_in[0]     = btn_s2_i;
-  assign gpio_in[4:1]   = pmod_gpio_io;
-  assign gpio_in[31:5]  = 27'd0;
+  assign gpio_in[0]    = btn_s2_sync_q[1];
+  assign gpio_in[4:1]  = pmod_gpio_io;               // synchronized inside periph_gpio
+  assign gpio_in[31:5] = 27'd0;
 
   genvar gi;
   generate
@@ -107,10 +150,11 @@ module top_tang_primer_25k #(
     end
   endgenerate
 
-  assign i2c_scl_io = i2c_scl_oen ? i2c_scl_o : 1'bz;
-  assign i2c_sda_io = i2c_sda_oen ? i2c_sda_o : 1'bz;
+  // Open-drain I2C: drive low only, release to the external pull-up otherwise
+  assign i2c_scl_io = (i2c_scl_oen && !i2c_scl_o) ? 1'b0 : 1'bz;
+  assign i2c_sda_io = (i2c_sda_oen && !i2c_sda_o) ? 1'b0 : 1'bz;
 
-  // Unused SoC expansion / cosim ports terminated cleanly on FPGA top
+  // Unused expansion-bus and trace outputs
   logic        wb_cyc, wb_stb, wb_we, wb_lock;
   logic [31:0] wb_adr, wb_dat;
   logic [3:0]  wb_sel;
@@ -118,7 +162,7 @@ module top_tang_primer_25k #(
   logic [31:0] m_axi_awaddr, m_axi_wdata, m_axi_araddr;
   logic [2:0]  m_axi_awprot, m_axi_arprot;
   logic [3:0]  m_axi_wstrb;
-  logic        dbg_halted, sim_exit_valid;
+  logic        sim_exit_valid;
   logic [31:0] exit_code, sim_exit_code;
   logic        wb_commit_valid, wb_trap_valid, wb_priv, wb_mem_valid, wb_mem_we;
   logic [31:0] wb_pc, wb_instr, wb_rd_wdata, wb_mem_addr, wb_mem_val, wb_trap_cause, wb_trap_tval;
@@ -139,7 +183,7 @@ module top_tang_primer_25k #(
   ) u_soc (
     .clk_i             (sys_clk),
     .rst_ni            (rst_sync_n),
-    .board_id_i        ({7'd0, board_id_strap_i}),
+    .board_id_i        ({7'd0, strap_sync_q[1]}),
     .uart_tx_o         (uart_tx_o),
     .uart_rx_i         (uart_rx_i),
     .gpio_in_i         (gpio_in),
@@ -163,14 +207,14 @@ module top_tang_primer_25k #(
     .hil_rx_valid_i    (hil_rx_valid_i),
     .pwm_o             (soc_pwm),
     .wdt_reset_req_o   (wdt_reset_req),
-    .sdram_cke_o       (sdram_cke_o),
+    .sdram_cke_o       (sdram_cke_unused),
     .sdram_cs_no       (sdram_cs_no),
     .sdram_ras_no      (sdram_ras_no),
     .sdram_cas_no      (sdram_cas_no),
     .sdram_we_no       (sdram_we_no),
     .sdram_ba_o        (sdram_ba_o),
     .sdram_addr_o      (sdram_addr_o),
-    .sdram_dqm_o       (sdram_dqm_o),
+    .sdram_dqm_o       (sdram_dqm_unused),
     .sdram_dq_i        (sdram_dq_io),
     .sdram_dq_o        (sdram_dq_o),
     .sdram_dq_oe_o     (sdram_dq_oe),
@@ -183,7 +227,7 @@ module top_tang_primer_25k #(
     .wb_dat_o          (wb_dat),
     .wb_lock_o         (wb_lock),
     .wb_ack_i          (1'b0),
-    .wb_err_i          (wb_cyc & wb_stb),
+    .wb_err_i          (wb_cyc & wb_stb),   // no expansion bus on this board: bus error
     .wb_dat_i          (32'd0),
     .m_axi_awvalid_o   (m_axi_awvalid),
     .m_axi_awready_i   (1'b0),

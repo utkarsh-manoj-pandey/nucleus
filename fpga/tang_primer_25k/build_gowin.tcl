@@ -1,10 +1,10 @@
 # =============================================================================
 # Nucleus 32-bit CPU SoC - Gowin EDA CLI Bitstream Build Script (gw_sh)
-# Target: Sipeed Tang Primer 25K Dock (GW5A-LV25MG121NES)
+# Target: Sipeed Tang Primer 25K Dock (GW5A-LV25MG121NC1/I0)
 # Usage: gw_sh fpga/tang_primer_25k/build_gowin.tcl
 # =============================================================================
 
-set_device -name GW5A-25A GW5A-LV25MG121NES
+set_device -name GW5A-25A GW5A-LV25MG121NC1/I0
 
 add_file rtl/include/ms32_isa_pkg.sv
 add_file rtl/include/ms32_decoder_ref.sv

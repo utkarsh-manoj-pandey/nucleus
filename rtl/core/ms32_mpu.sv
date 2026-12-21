@@ -18,8 +18,9 @@ module ms32_mpu (
 
   // CSR access port (0x080, 0x081..0x088, 0x091..0x098)
   input  logic        csr_we_i,
-  input  logic [11:0] csr_addr_i,
+  input  logic [11:0] csr_addr_i,   // WB-stage write address
   input  logic [31:0] csr_wdata_i,
+  input  logic [11:0] csr_raddr_i,  // EX-stage read address
   output logic [31:0] csr_rdata_o,
   output logic        csr_hit_o,
 
@@ -30,7 +31,9 @@ module ms32_mpu (
 
   // Port 0: Instruction Fetch check (IF stage, access_kind = 3 = X)
   input  logic [31:0] if_addr_i,
-  output logic        if_fault_o,
+  input  logic        if_inval_i,         // drop the fetch-page cache (any WB redirect)
+  output logic        if_ready_o,         // fetch permission for if_addr_i is known
+  output logic        if_fault_o,         // valid when if_ready_o
   output logic [3:0]  if_fault_region_o,
 
   // Port 1: Data Load/Store check (MEM stage)
@@ -61,23 +64,23 @@ module ms32_mpu (
     end else begin
       if (csr_we_i) begin
         case (csr_addr_i)
-          CSR_MPU_CFG:    mpu_cfg_q <= (csr_wdata_i & ~32'h0000_000F) | 32'h0000_0008;
-          CSR_MPU_BASE0:  if (!mpu_base_q[0][MPU_ATTR_LOCK]) mpu_base_q[0]  <= csr_wdata_i;
-          CSR_MPU_BASE1:  if (!mpu_base_q[1][MPU_ATTR_LOCK]) mpu_base_q[1]  <= csr_wdata_i;
-          CSR_MPU_BASE2:  if (!mpu_base_q[2][MPU_ATTR_LOCK]) mpu_base_q[2]  <= csr_wdata_i;
-          CSR_MPU_BASE3:  if (!mpu_base_q[3][MPU_ATTR_LOCK]) mpu_base_q[3]  <= csr_wdata_i;
-          CSR_MPU_BASE4:  if (!mpu_base_q[4][MPU_ATTR_LOCK]) mpu_base_q[4]  <= csr_wdata_i;
-          CSR_MPU_BASE5:  if (!mpu_base_q[5][MPU_ATTR_LOCK]) mpu_base_q[5]  <= csr_wdata_i;
-          CSR_MPU_BASE6:  if (!mpu_base_q[6][MPU_ATTR_LOCK]) mpu_base_q[6]  <= csr_wdata_i;
-          CSR_MPU_BASE7:  if (!mpu_base_q[7][MPU_ATTR_LOCK]) mpu_base_q[7]  <= csr_wdata_i;
-          CSR_MPU_LIMIT0: if (!mpu_base_q[0][MPU_ATTR_LOCK]) mpu_limit_q[0] <= csr_wdata_i;
-          CSR_MPU_LIMIT1: if (!mpu_base_q[1][MPU_ATTR_LOCK]) mpu_limit_q[1] <= csr_wdata_i;
-          CSR_MPU_LIMIT2: if (!mpu_base_q[2][MPU_ATTR_LOCK]) mpu_limit_q[2] <= csr_wdata_i;
-          CSR_MPU_LIMIT3: if (!mpu_base_q[3][MPU_ATTR_LOCK]) mpu_limit_q[3] <= csr_wdata_i;
-          CSR_MPU_LIMIT4: if (!mpu_base_q[4][MPU_ATTR_LOCK]) mpu_limit_q[4] <= csr_wdata_i;
-          CSR_MPU_LIMIT5: if (!mpu_base_q[5][MPU_ATTR_LOCK]) mpu_limit_q[5] <= csr_wdata_i;
-          CSR_MPU_LIMIT6: if (!mpu_base_q[6][MPU_ATTR_LOCK]) mpu_limit_q[6] <= csr_wdata_i;
-          CSR_MPU_LIMIT7: if (!mpu_base_q[7][MPU_ATTR_LOCK]) mpu_limit_q[7] <= csr_wdata_i;
+          CSR_MPU_CFG:    mpu_cfg_q <= (csr_wdata_i & MS32_MPU_CFG_WRITABLE) | 32'h0000_0008;
+          CSR_MPU_BASE0:  if (!mpu_base_q[0][MPU_ATTR_LOCK]) mpu_base_q[0]  <= csr_wdata_i & MS32_MPU_BASE_WRITABLE;
+          CSR_MPU_BASE1:  if (!mpu_base_q[1][MPU_ATTR_LOCK]) mpu_base_q[1]  <= csr_wdata_i & MS32_MPU_BASE_WRITABLE;
+          CSR_MPU_BASE2:  if (!mpu_base_q[2][MPU_ATTR_LOCK]) mpu_base_q[2]  <= csr_wdata_i & MS32_MPU_BASE_WRITABLE;
+          CSR_MPU_BASE3:  if (!mpu_base_q[3][MPU_ATTR_LOCK]) mpu_base_q[3]  <= csr_wdata_i & MS32_MPU_BASE_WRITABLE;
+          CSR_MPU_BASE4:  if (!mpu_base_q[4][MPU_ATTR_LOCK]) mpu_base_q[4]  <= csr_wdata_i & MS32_MPU_BASE_WRITABLE;
+          CSR_MPU_BASE5:  if (!mpu_base_q[5][MPU_ATTR_LOCK]) mpu_base_q[5]  <= csr_wdata_i & MS32_MPU_BASE_WRITABLE;
+          CSR_MPU_BASE6:  if (!mpu_base_q[6][MPU_ATTR_LOCK]) mpu_base_q[6]  <= csr_wdata_i & MS32_MPU_BASE_WRITABLE;
+          CSR_MPU_BASE7:  if (!mpu_base_q[7][MPU_ATTR_LOCK]) mpu_base_q[7]  <= csr_wdata_i & MS32_MPU_BASE_WRITABLE;
+          CSR_MPU_LIMIT0: if (!mpu_base_q[0][MPU_ATTR_LOCK]) mpu_limit_q[0] <= csr_wdata_i & MS32_MPU_LIMIT_WRITABLE;
+          CSR_MPU_LIMIT1: if (!mpu_base_q[1][MPU_ATTR_LOCK]) mpu_limit_q[1] <= csr_wdata_i & MS32_MPU_LIMIT_WRITABLE;
+          CSR_MPU_LIMIT2: if (!mpu_base_q[2][MPU_ATTR_LOCK]) mpu_limit_q[2] <= csr_wdata_i & MS32_MPU_LIMIT_WRITABLE;
+          CSR_MPU_LIMIT3: if (!mpu_base_q[3][MPU_ATTR_LOCK]) mpu_limit_q[3] <= csr_wdata_i & MS32_MPU_LIMIT_WRITABLE;
+          CSR_MPU_LIMIT4: if (!mpu_base_q[4][MPU_ATTR_LOCK]) mpu_limit_q[4] <= csr_wdata_i & MS32_MPU_LIMIT_WRITABLE;
+          CSR_MPU_LIMIT5: if (!mpu_base_q[5][MPU_ATTR_LOCK]) mpu_limit_q[5] <= csr_wdata_i & MS32_MPU_LIMIT_WRITABLE;
+          CSR_MPU_LIMIT6: if (!mpu_base_q[6][MPU_ATTR_LOCK]) mpu_limit_q[6] <= csr_wdata_i & MS32_MPU_LIMIT_WRITABLE;
+          CSR_MPU_LIMIT7: if (!mpu_base_q[7][MPU_ATTR_LOCK]) mpu_limit_q[7] <= csr_wdata_i & MS32_MPU_LIMIT_WRITABLE;
           default: ;
         endcase
       end
@@ -93,7 +96,7 @@ module ms32_mpu (
   always_comb begin
     csr_hit_o   = 1'b1;
     csr_rdata_o = 32'h0000_0000;
-    case (csr_addr_i)
+    case (csr_raddr_i)
       CSR_MPU_CFG:    csr_rdata_o = mpu_cfg_q;
       CSR_MPU_BASE0:  csr_rdata_o = mpu_base_q[0];
       CSR_MPU_BASE1:  csr_rdata_o = mpu_base_q[1];
@@ -181,12 +184,54 @@ module ms32_mpu (
     end
   endfunction
 
+  // ---------------------------------------------------------------------------
+  // One shared region evaluator. Data accesses (MEM) use it whenever they need it;
+  // otherwise it checks the instruction-fetch page and the result is cached, so
+  // sequential fetches within a 256-byte page cost nothing. The cache is dropped on
+  // every WB redirect (trap, ERET, CSR write, mpu.inv, fence.i), which covers every
+  // way the MPU registers, PSW.PRIV, MPU_EN or KMPU_EN can change.
+  // This halves the comparator logic (8 regions x 2 x 24-bit) of a two-port MPU.
+  // ---------------------------------------------------------------------------
   wire _unused_addr_lo = (|if_addr_i[7:0]) | (|mem_addr_i[7:0]);
-  logic [3:0] unused_if_kind;
+
+  wire        mem_req  = mem_read_i || mem_write_i;
+  wire [23:0] ev_page  = mem_req ? mem_addr_i[31:8] : if_addr_i[31:8];
+  logic       ev_fault;
+  logic [3:0] ev_kind, ev_region;
+
   always_comb begin
-    fn_eval_mpu(if_addr_i[31:8], 1'b0, 1'b0, 1'b1, if_fault_o, unused_if_kind, if_fault_region_o);
-    fn_eval_mpu(mem_addr_i[31:8], mem_read_i, mem_write_i, 1'b0, mem_fault_o, mem_fault_kind_o, mem_fault_region_o);
+    fn_eval_mpu(ev_page, mem_read_i, mem_write_i, !mem_req, ev_fault, ev_kind, ev_region);
   end
+
+  assign mem_fault_o        = mem_req && ev_fault;
+  assign mem_fault_kind_o   = ev_kind;
+  assign mem_fault_region_o = ev_region;
+
+  logic        if_valid_q, if_fault_q;
+  logic [23:0] if_page_q;
+  logic [3:0]  if_region_q;
+  wire         if_hit = if_valid_q && (if_page_q == if_addr_i[31:8]);
+
+  always_ff @(posedge clk_i or negedge rst_ni) begin
+    if (!rst_ni) begin
+      if_valid_q  <= 1'b0;
+      if_fault_q  <= 1'b0;
+      if_page_q   <= 24'd0;
+      if_region_q <= 4'd0;
+    end else if (if_inval_i) begin
+      if_valid_q <= 1'b0;
+    end else if (mpu_active && !mem_req && !if_hit) begin
+      if_valid_q  <= 1'b1;
+      if_page_q   <= if_addr_i[31:8];
+      if_fault_q  <= ev_fault;
+      if_region_q <= ev_region;
+    end
+  end
+
+  // With the MPU off for the current privilege, fetch is always permitted at once.
+  assign if_ready_o        = !mpu_active || if_hit;
+  assign if_fault_o        = mpu_active && if_hit && if_fault_q;
+  assign if_fault_region_o = if_region_q;
 
 endmodule
 

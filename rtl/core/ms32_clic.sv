@@ -20,8 +20,9 @@ module ms32_clic (
 
   // CSR access port (0x030..0x035, 0x03A, 0x052..0x055)
   input  logic        csr_we_i,
-  input  logic [11:0] csr_addr_i,
+  input  logic [11:0] csr_addr_i,   // WB-stage write address
   input  logic [31:0] csr_wdata_i,
+  input  logic [11:0] csr_raddr_i,  // EX-stage read address
   output logic [31:0] csr_rdata_o,
   output logic        csr_hit_o,
 
@@ -112,7 +113,7 @@ module ms32_clic (
   always_comb begin
     csr_hit_o   = 1'b1;
     csr_rdata_o = 32'h0000_0000;
-    case (csr_addr_i)
+    case (csr_raddr_i)
       CSR_IRQ_EN:    csr_rdata_o = irq_en_q;
       CSR_IRQ_PEND:  csr_rdata_o = irq_pend_w;
       CSR_IRQ_PRIO0: csr_rdata_o = irq_prio_q[0];

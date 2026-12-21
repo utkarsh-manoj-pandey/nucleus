@@ -26,6 +26,7 @@ module nucleus_soc_top #(
   parameter int unsigned DEFAULT_BAUD     = 115_200,
   parameter int          TCM_KB           = 96,
   parameter bit          ENABLE_FPU       = 1'b0,
+  parameter bit          MUL_FAST         = 1'b0, // 1 = 2-cycle multiplier for flows with hard DSPs
   parameter bit          ENABLE_SDRAM     = 1'b0,
   parameter bit          EXT_BUS_AXI4LITE = 1'b0, // 0=Wishbone B4, 1=AXI4-Lite
   parameter bit          EXT_XIP_OVERRIDE = 1'b0, // 1=Route 0x3000_0000 to ext bus (sim)
@@ -214,7 +215,8 @@ module nucleus_soc_top #(
   // ---- Core ----
   ms32_core #(
     .RESET_PC   (32'h0000_0000),
-    .ENABLE_FPU (ENABLE_FPU)
+    .ENABLE_FPU (ENABLE_FPU),
+    .MUL_FAST   (MUL_FAST)
   ) u_core (
     .clk_i             (clk_i),
     .rst_ni            (sys_rst_n),

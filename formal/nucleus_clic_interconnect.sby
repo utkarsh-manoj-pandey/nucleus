@@ -11,10 +11,8 @@ depth 20
 smtbmc z3
 
 [script]
-read -formal ms32_isa_pkg.sv
-read -formal ms32_clic.sv
-read -formal nucleus_interconnect.sv
-read -formal nucleus_clic_interconnect_formal.sv
+plugin -i slang
+read_slang -DFORMAL --top nucleus_clic_interconnect_formal ms32_isa_pkg.sv ms32_clic.sv nucleus_interconnect.sv nucleus_clic_interconnect_formal.sv
 prep -top nucleus_clic_interconnect_formal
 
 [files]

@@ -50,6 +50,7 @@ module nucleus_clic_interconnect_formal (
     .csr_we_i          (csr_we_i),
     .csr_addr_i        (csr_addr_i),
     .csr_wdata_i       (csr_wdata_i),
+    .csr_raddr_i       (csr_addr_i),
     .csr_rdata_o       (clic_rdata),
     .csr_hit_o         (clic_hit),
     .irq_req_o         (irq_req),

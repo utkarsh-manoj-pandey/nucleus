@@ -25,9 +25,13 @@ module nucleus_boot_rom #(
   logic [31:0] rom_mem [0:WORDS-1];
 
   initial begin
+`ifndef SYNTHESIS
+    // Unprogrammed words read as 0x00000000, the permanently-illegal sentinel (INV-4).
+    // FPGA block RAM powers up as zero, so synthesis needs no explicit fill loop.
     for (int i = 0; i < WORDS; i++) begin
-      rom_mem[i] = 32'h0000_0000; // Fail-safe illegal trap sentinel
+      rom_mem[i] = 32'h0000_0000;
     end
+`endif
     if (INIT_HEX_FILE != "") begin
       $readmemh(INIT_HEX_FILE, rom_mem);
     end

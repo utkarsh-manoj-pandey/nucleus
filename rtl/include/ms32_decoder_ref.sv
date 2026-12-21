@@ -1,5 +1,5 @@
 // =============================================================================
-// Auto-generated Reference SystemVerilog Decoder - Manuscript ISA v1.0.0
+// Auto-generated Reference SystemVerilog Decoder - Manuscript ISA v1.0.1
 // Target Consumer: Nucleus 32-bit CPU SoC (/home/utkarsh/nucleus)
 // License: Apache-2.0
 // =============================================================================

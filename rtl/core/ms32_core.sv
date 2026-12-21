@@ -18,7 +18,8 @@
 
 module ms32_core #(
   parameter logic [31:0] RESET_PC   = 32'h0000_0000,
-  parameter bit          ENABLE_FPU = 1'b0
+  parameter bit          ENABLE_FPU = 1'b0,
+  parameter bit          MUL_FAST   = 1'b0   // 1: 2-cycle 4x18x18 multiplier (hard-DSP flows)
 ) (
   input  logic        clk_i,
   input  logic        rst_ni,
@@ -123,7 +124,7 @@ module ms32_core #(
   // Submodule: 8-Region Hardware MPU
   // ===========================================================================
   logic [31:0] pc_q;
-  logic        if_mpu_fault;
+  logic        if_mpu_fault, if_mpu_ready;
   logic [3:0]  if_mpu_region;
 
   logic [31:0] mem_eff_addr;
@@ -133,6 +134,7 @@ module ms32_core #(
 
   logic        wb_csr_we;
   logic [11:0] wb_csr_addr;
+  logic [11:0] ex_csr_raddr;     // EX-stage CSR read address (submodule read ports)
   logic [31:0] wb_csr_wdata;
   logic [31:0] mpu_csr_rdata;
   logic        mpu_csr_hit;
@@ -148,12 +150,15 @@ module ms32_core #(
     .csr_we_i              (wb_csr_we),
     .csr_addr_i            (wb_csr_addr),
     .csr_wdata_i           (wb_csr_wdata),
+    .csr_raddr_i           (ex_csr_raddr),
     .csr_rdata_o           (mpu_csr_rdata),
     .csr_hit_o             (mpu_csr_hit),
     .wb_mpu_fault_commit_i (wb_mpu_fault_commit),
     .wb_mpu_fault_kind_i   (wb_mpu_fault_kind_w),
     .wb_mpu_fault_region_i (wb_mpu_fault_region_w),
     .if_addr_i             (pc_q),
+    .if_inval_i            (wb_redirect),
+    .if_ready_o            (if_mpu_ready),
     .if_fault_o            (if_mpu_fault),
     .if_fault_region_o     (if_mpu_region),
     .mem_addr_i            (mem_eff_addr),
@@ -182,6 +187,7 @@ module ms32_core #(
     .csr_we_i          (wb_csr_we),
     .csr_addr_i        (wb_csr_addr),
     .csr_wdata_i       (wb_csr_wdata),
+    .csr_raddr_i       (ex_csr_raddr),
     .csr_rdata_o       (clic_csr_rdata),
     .csr_hit_o         (clic_csr_hit),
     .irq_req_o         (clic_irq_req),
@@ -205,6 +211,7 @@ module ms32_core #(
     .csr_we_i       (wb_csr_we),
     .csr_addr_i     (wb_csr_addr),
     .csr_wdata_i    (wb_csr_wdata),
+    .csr_raddr_i    (ex_csr_raddr),
     .csr_rdata_o    (trig_csr_rdata),
     .csr_hit_o      (trig_csr_hit),
     .if_addr_i      (pc_q),
@@ -243,11 +250,14 @@ module ms32_core #(
   wire if_flush = wb_redirect || ex_redirect;
 
   wire if_pc_misalign = (pc_q[1:0] != 2'b00);
-  wire if_local_fault = if_pc_misalign || if_mpu_fault || if_trig_hit;
+  // Fault priority at fetch: misaligned PC > MPU execute > trigger. The MPU verdict
+  // for a new 256-byte page may take a cycle (shared evaluator), so MPU and trigger
+  // faults are only raised, and fetches only issued, once it is known.
+  wire if_local_fault = if_pc_misalign || (if_mpu_ready && (if_mpu_fault || if_trig_hit));
 
   // Bus response arrives for the non-discarded inflight request
   wire bus_rsp_usable = if_outstanding_q && !if_discard_q && imem_rvalid_i;
-  wire can_issue_fetch = !core_frozen && !clic_irq_req && !if_flush && !if_local_fault &&
+  wire can_issue_fetch = !core_frozen && !clic_irq_req && !if_flush && !if_local_fault && if_mpu_ready &&
                          !if_ltrap_valid_q && !skid_valid_q && !id_stall &&
                          (!if_outstanding_q || imem_rvalid_i);
 
@@ -512,6 +522,7 @@ module ms32_core #(
 
   // Forwarding values declared early for ID/EX stall refresh
   logic [31:0] ex_op_a, ex_op_b;
+  logic [63:0] acc_fwd;          // DSP accumulator with EX/MEM and MEM/WB forwarding
 
   always_ff @(posedge clk_i or negedge rst_ni) begin
     if (!rst_ni) begin
@@ -596,6 +607,41 @@ module ms32_core #(
   // ===========================================================================
   // Stage EX: Forwarding, Execution Units, CSR Decode/Read, Branches
   // ===========================================================================
+  logic [31:0] ex_mem_pc_q, ex_mem_instr_q, ex_mem_store_data_q;
+  logic [31:0] ex_mem_fpr_res_q;
+  logic [4:0]  ex_mem_fpu_flags_q;
+  logic        ex_mem_mem_read_q, ex_mem_mem_write_q;
+  logic [1:0]  ex_mem_mem_size_q;
+  logic        ex_mem_mem_signed_q, ex_mem_is_atomic_q;
+  logic        ex_mem_csr_we_q;
+  logic [11:0] ex_mem_csr_addr_q;
+  logic [31:0] ex_mem_csr_wdata_q;
+  logic        ex_mem_acc_we_q;
+  logic [63:0] ex_mem_acc_wdata_q;
+  logic        ex_mem_is_eret_q, ex_mem_is_wfi_q, ex_mem_is_fencei_q, ex_mem_is_mpuinv_q, ex_mem_is_halt_q;
+  logic        ex_mem_trap_dbg_q;
+  logic [15:0] ex_mem_trap_cause_q;
+  logic [31:0] ex_mem_trap_tval_q;
+  logic [3:0]  ex_mem_mpu_reg_q;
+  // MEM/WB pipeline register declarations (declared early: used for EX/MEM forwarding)
+  logic [31:0] mem_wb_pc_q, mem_wb_instr_q, mem_wb_alu_res_q, mem_wb_fpr_res_q;
+  logic [4:0]  mem_wb_fpu_flags_q;
+  logic        mem_wb_mem_read_q, mem_wb_mem_write_q, mem_wb_mem_wait_q;
+  logic [1:0]  mem_wb_mem_size_q;
+  logic        mem_wb_mem_signed_q;
+  logic        mem_wb_is_lr_q, mem_wb_is_sc_q, mem_wb_sc_ok_q, mem_wb_is_amo_q;
+  logic [31:0] mem_wb_mem_addr_q, mem_wb_store_val_q, mem_wb_amo_old_q;
+  logic        mem_wb_csr_we_q;
+  logic [11:0] mem_wb_csr_addr_q;
+  logic [31:0] mem_wb_csr_wdata_q;
+  logic        mem_wb_acc_we_q;
+  logic [63:0] mem_wb_acc_wdata_q;
+  logic        mem_wb_is_eret_q, mem_wb_is_wfi_q, mem_wb_is_fencei_q, mem_wb_is_mpuinv_q, mem_wb_is_halt_q;
+  logic        mem_wb_trap_dbg_q;
+  logic [15:0] mem_wb_trap_cause_q;
+  logic [31:0] mem_wb_trap_tval_q;
+  logic [3:0]  mem_wb_mpu_reg_q, mem_wb_mpu_kind_q;
+  logic        mem_wb_is_mpu_fault_q;
   logic        ex_mem_valid_q, ex_mem_gpr_we_q, ex_mem_fpr_we_q;
   logic [4:0]  ex_mem_rd_q;
   logic [31:0] ex_mem_alu_res_q;
@@ -636,6 +682,7 @@ module ms32_core #(
   wire [4:0]  ex_imm5b   = id_ex_instr_q[10:6];
   wire [3:0]  ex_subop4  = id_ex_instr_q[15:12];
   wire [11:0] ex_csr12   = id_ex_instr_q[11:0];
+  assign ex_csr_raddr = ex_csr12;
 
   wire ex_active = id_ex_valid_q && !id_ex_trap_valid_q && !wb_redirect;
 
@@ -662,7 +709,9 @@ module ms32_core #(
   logic        mul_dsp_acc_we;
   logic [63:0] mul_dsp_acc_wdata;
 
-  ms32_mul_dsp u_mul_dsp (
+  ms32_mul_dsp #(
+    .MUL_FAST(MUL_FAST)
+  ) u_mul_dsp (
     .clk_i       (clk_i),
     .rst_ni      (rst_ni),
     .req_valid_i (ex_is_mul_dsp_req),
@@ -672,7 +721,7 @@ module ms32_core #(
     .funct11_i   (ex_funct11),
     .op_a_i      (ex_op_a),
     .op_b_i      (ex_op_b),
-    .acc_q_i     (acc_q),
+    .acc_q_i     (acc_fwd),
     .busy_o      (mul_dsp_busy),
     .result_o    (mul_dsp_res),
     .acc_we_o    (mul_dsp_acc_we),
@@ -731,7 +780,11 @@ module ms32_core #(
     .fflags_o       (fpu_fflags)
   );
 
-  assign ex_stall = mul_dsp_busy || div_busy || fpu_busy;
+  // CSR reads see fully retired state: wait until every older instruction has left
+  // MEM and WB, so acc_lo/hi, fcsr flags, instret and friends are never stale.
+  wire csr_drain_stall = ex_active && id_ex_is_csr_q && (ex_mem_valid_q || mem_wb_valid_q);
+
+  assign ex_stall = mul_dsp_busy || div_busy || fpu_busy || csr_drain_stall;
 
   // Branch & Jump Resolution
   logic branch_taken;
@@ -852,22 +905,10 @@ module ms32_core #(
   // ===========================================================================
   // EX/MEM Pipeline Registers
   // ===========================================================================
-  logic [31:0] ex_mem_pc_q, ex_mem_instr_q, ex_mem_store_data_q;
-  logic [31:0] ex_mem_fpr_res_q;
-  logic [4:0]  ex_mem_fpu_flags_q;
-  logic        ex_mem_mem_read_q, ex_mem_mem_write_q;
-  logic [1:0]  ex_mem_mem_size_q;
-  logic        ex_mem_mem_signed_q, ex_mem_is_atomic_q;
-  logic        ex_mem_csr_we_q;
-  logic [11:0] ex_mem_csr_addr_q;
-  logic [31:0] ex_mem_csr_wdata_q;
-  logic        ex_mem_acc_we_q;
-  logic [63:0] ex_mem_acc_wdata_q;
-  logic        ex_mem_is_eret_q, ex_mem_is_wfi_q, ex_mem_is_fencei_q, ex_mem_is_mpuinv_q, ex_mem_is_halt_q;
-  logic        ex_mem_trap_dbg_q;
-  logic [15:0] ex_mem_trap_cause_q;
-  logic [31:0] ex_mem_trap_tval_q;
-  logic [3:0]  ex_mem_mpu_reg_q;
+
+  // Accumulator forwarding for back-to-back macc/msub/mtacc/mfacc
+  assign acc_fwd = (ex_mem_valid_q && ex_mem_acc_we_q) ? ex_mem_acc_wdata_q :
+                   (mem_wb_valid_q && mem_wb_acc_we_q) ? mem_wb_acc_wdata_q : acc_q;
 
   wire ex_any_trap = id_ex_trap_valid_q || csr_illegal_trap || csr_priv_trap || ex_is_syscall || ex_is_break;
 
@@ -936,7 +977,7 @@ module ms32_core #(
         ex_mem_is_halt_q    <= (ex_opcode == OP_SYS) && (ex_subop4 == SYS4_HALT)    && !ex_any_trap;
         ex_mem_mpu_reg_q    <= id_ex_mpu_reg_q;
 
-        if (id_if_trap_valid) begin
+        if (id_ex_trap_valid_q) begin
           ex_mem_trap_valid_q <= 1'b1;
           ex_mem_trap_dbg_q   <= id_ex_trap_dbg_q;
           ex_mem_trap_cause_q <= id_ex_trap_cause_q;
@@ -974,6 +1015,7 @@ module ms32_core #(
   // ===========================================================================
   // Stage MEM: Alignment, MPU R/W, Triggers, LR/SC/AMO FSM & Bus Request
   // ===========================================================================
+
   wire [8:0] mem_amo_op = ex_mem_instr_q[10:2];
   wire mem_is_lr  = ex_mem_is_atomic_q && (mem_amo_op == AMO_LR_W);
   wire mem_is_sc  = ex_mem_is_atomic_q && (mem_amo_op == AMO_SC_W);
@@ -989,7 +1031,16 @@ module ms32_core #(
     ((ex_mem_mem_size_q == 2'b10) && (mem_eff_addr[1:0] != 2'b00))
   );
 
-  wire sc_will_succeed = res_valid_q && (res_addr_q == mem_eff_addr[31:2]);
+  // Reservation as seen by MEM: forward the effect of the instruction now in WB, so an
+  // sc.w directly behind lr.w (or behind a store to the reserved word) decides correctly.
+  // If the WB instruction traps instead, wb_redirect flushes this sc.w anyway.
+  wire wb_res_live  = mem_wb_valid_q && !mem_wb_trap_valid_q;
+  wire res_fwd_valid = (wb_res_live && mem_wb_is_lr_q) ? 1'b1 :
+                       (wb_res_live && mem_wb_is_sc_q) ? 1'b0 :
+                       (wb_res_live && mem_wb_mem_write_q && (mem_wb_mem_addr_q[31:2] == res_addr_q)) ? 1'b0 :
+                       res_valid_q;
+  wire [29:0] res_fwd_addr = (wb_res_live && mem_wb_is_lr_q) ? mem_wb_mem_addr_q[31:2] : res_addr_q;
+  wire sc_will_succeed = res_fwd_valid && (res_fwd_addr == mem_eff_addr[31:2]);
 
   // MPU R/W ports gated on alignment
   assign mem_mpu_req_r = mem_has_op && !mem_misalign && ex_mem_mem_read_q;
@@ -1110,24 +1161,6 @@ module ms32_core #(
   // ===========================================================================
   // MEM/WB Pipeline Registers
   // ===========================================================================
-  logic [31:0] mem_wb_pc_q, mem_wb_instr_q, mem_wb_alu_res_q, mem_wb_fpr_res_q;
-  logic [4:0]  mem_wb_fpu_flags_q;
-  logic        mem_wb_mem_read_q, mem_wb_mem_write_q, mem_wb_mem_wait_q;
-  logic [1:0]  mem_wb_mem_size_q;
-  logic        mem_wb_mem_signed_q;
-  logic        mem_wb_is_lr_q, mem_wb_is_sc_q, mem_wb_sc_ok_q, mem_wb_is_amo_q;
-  logic [31:0] mem_wb_mem_addr_q, mem_wb_store_val_q, mem_wb_amo_old_q;
-  logic        mem_wb_csr_we_q;
-  logic [11:0] mem_wb_csr_addr_q;
-  logic [31:0] mem_wb_csr_wdata_q;
-  logic        mem_wb_acc_we_q;
-  logic [63:0] mem_wb_acc_wdata_q;
-  logic        mem_wb_is_eret_q, mem_wb_is_wfi_q, mem_wb_is_fencei_q, mem_wb_is_mpuinv_q, mem_wb_is_halt_q;
-  logic        mem_wb_trap_dbg_q;
-  logic [15:0] mem_wb_trap_cause_q;
-  logic [31:0] mem_wb_trap_tval_q;
-  logic [3:0]  mem_wb_mpu_reg_q, mem_wb_mpu_kind_q;
-  logic        mem_wb_is_mpu_fault_q;
 
   wire mem_amo_rd_fault = (amo_state_q == AMO_RD_RSP) && dmem_rvalid_i && (dmem_err_i || dmem_timeout_i);
   wire mem_any_trap     = ex_mem_trap_valid_q || mem_local_trap || mem_amo_rd_fault;
@@ -1371,7 +1404,7 @@ module ms32_core #(
 
   // Serializing WB redirects (Trap, IRQ, ERET, WFI, CSR write, FENCE.I, MPU.INV)
   wire wb_serialize = wb_normal_ret && (mem_wb_is_eret_q || mem_wb_is_wfi_q || mem_wb_csr_we_q ||
-                                        mem_wb_is_fencei_q || mem_wb_is_mpuinv_q);
+                                        mem_wb_is_fencei_q || mem_wb_is_mpuinv_q || mem_wb_is_halt_q);
 
   assign wb_redirect = wb_sync_trap || wb_irq_fire || wb_serialize || wb_dbg_entry;
 
@@ -1498,15 +1531,18 @@ module ms32_core #(
           if (eret_sp_swap) begin
             ksp_q <= sp_shadow_val;
           end
-          psw_q <= ENABLE_FPU ? epsw_q : (epsw_q & ~(32'd1 << PSW_BIT_FPU_EN));
+          psw_q       <= epsw_q;
+          res_valid_q <= 1'b0; // C-17
         end else if (mem_wb_csr_we_q) begin
           case (mem_wb_csr_addr_q)
-            CSR_PSW:       psw_q         <= ENABLE_FPU ? mem_wb_csr_wdata_q : (mem_wb_csr_wdata_q & ~(32'd1 << PSW_BIT_FPU_EN));
-            CSR_EPSW:      epsw_q        <= mem_wb_csr_wdata_q;
+            CSR_PSW:       psw_q         <= mem_wb_csr_wdata_q & MS32_PSW_WRITABLE;     // C-03
+            CSR_EPSW:      epsw_q        <= mem_wb_csr_wdata_q & MS32_PSW_WRITABLE;     // C-03
             CSR_EPC:       epc_q         <= mem_wb_csr_wdata_q;
-            CSR_ECAUSE:    ecause_q      <= mem_wb_csr_wdata_q;
+            CSR_ECAUSE:    ecause_q      <= mem_wb_csr_wdata_q & MS32_ECAUSE_WRITABLE;  // C-03
             CSR_ETVAL:     etval_q       <= mem_wb_csr_wdata_q;
-            CSR_VTBASE:    vtbase_q      <= mem_wb_csr_wdata_q;
+            // VTBASE.MODE is WARL: reserved modes 2/3 leave MODE unchanged (C-03)
+            CSR_VTBASE:    vtbase_q      <= {mem_wb_csr_wdata_q[31:2],
+                                             mem_wb_csr_wdata_q[1] ? vtbase_q[1:0] : mem_wb_csr_wdata_q[1:0]};
             CSR_KSP:       ksp_q         <= mem_wb_csr_wdata_q;
             CSR_USP:       usp_q         <= mem_wb_csr_wdata_q;
             CSR_KSCRATCH0: kscratch_q[0] <= mem_wb_csr_wdata_q;
@@ -1566,7 +1602,8 @@ module ms32_core #(
     wb_priv_o         = wb_irq_fire ? 1'b1 : cur_priv;
     wb_rd_addr_o      = (wb_normal_ret && mem_wb_gpr_we_q) ? mem_wb_rd_q : 5'd0;
     wb_rd_wdata_o     = (wb_normal_ret && mem_wb_gpr_we_q && (mem_wb_rd_q != 5'd0)) ? wb_gpr_wdata_calc : 32'd0;
-    wb_mem_valid_o    = wb_normal_ret && (mem_wb_mem_read_q || (mem_wb_mem_write_q && (!mem_wb_is_sc_q || mem_wb_sc_ok_q)));
+    wb_mem_valid_o    = wb_normal_ret && ((mem_wb_mem_read_q && !mem_wb_is_sc_q) ||
+                                         (mem_wb_mem_write_q && (!mem_wb_is_sc_q || mem_wb_sc_ok_q)));
     wb_mem_we_o       = mem_wb_mem_write_q && (!mem_wb_is_sc_q || mem_wb_sc_ok_q);
     wb_mem_size_o     = mem_wb_mem_size_q;
     wb_mem_addr_o     = mem_wb_mem_addr_q;

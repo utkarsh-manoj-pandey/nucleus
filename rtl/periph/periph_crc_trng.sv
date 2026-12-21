@@ -3,7 +3,8 @@
 // Features:
 //   - Single-cycle 8-bit or 32-bit IEEE 802.3 CRC-32 (poly 0xEDB88320) accelerator
 //   - Auto-inverting finalized CRC read port (matches zlib.crc32 bit-for-bit)
-//   - Free-running 64-bit splitmix/xorshift PRNG with cycle & external reseeding
+//   - Free-running 64-bit xorshift PRNG with cycle & external reseeding. It is NOT a
+//     true entropy source: seed it externally before using it for anything secret
 // License: Solderpad Hardware License v2.1 (SPDX: Apache-2.0 WITH SHL-2.1)
 // =============================================================================
 
@@ -51,6 +52,12 @@ module periph_crc_trng (
   logic        rng_en_q;
   logic [63:0] rng_state_q, rng_ctr_q;
 
+  // xorshift64 step (combinational). NOTE: a deterministic PRNG, not a true entropy
+  // source; seed it externally before using it for anything secret.
+  wire [63:0] rng_x1   = rng_state_q ^ (rng_state_q << 13);
+  wire [63:0] rng_x2   = rng_x1 ^ (rng_x1 >> 7);
+  wire [63:0] rng_next = rng_x2 ^ (rng_x2 << 17);
+
   wire [31:0] rng_step = rng_state_q[31:0] ^ {rng_state_q[47:32], rng_state_q[63:48]} ^ rng_ctr_q[31:0];
 
   always_ff @(posedge clk_i or negedge rst_ni) begin
@@ -68,12 +75,7 @@ module periph_crc_trng (
       // Free-running PRNG/entropy whitening
       rng_ctr_q <= rng_ctr_q + 64'd1;
       if (rng_en_q) begin
-        logic [63:0] x;
-        x = rng_state_q;
-        x = x ^ (x << 13);
-        x = x ^ (x >> 7);
-        x = x ^ (x << 17);
-        rng_state_q <= (x == 64'd0) ? 64'hA5A5_5A5A_1357_2468 : x;
+        rng_state_q <= (rng_next == 64'd0) ? 64'hA5A5_5A5A_1357_2468 : rng_next;
       end
 
       // MMIO Reads

@@ -1,36 +1,39 @@
-"""Optional live RTL simulation & formal verification tests when EDA tools exist."""
+"""Live RTL verification, run when the EDA tools are installed (skipped otherwise).
+
+* Lockstep co-simulation of the Verilator SoC model against the Manuscript golden ISS
+  (directed ISA/privilege tests, reference demos and constrained-random programs).
+* SymbiYosys formal proofs of the decoder contract and the CLIC/interconnect harness.
+"""
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 import sys
 from pathlib import Path
+
 import pytest
 
-
 NUCLEUS_ROOT = Path(__file__).resolve().parent.parent
+MANUSCRIPT_DIR = Path(os.environ.get("MANUSCRIPT_DIR", NUCLEUS_ROOT.parent / "manuscript"))
 
 
-def test_rtl_cosim_when_simulator_installed() -> None:
-    has_verilator = shutil.which("verilator") is not None
-    has_iverilog = shutil.which("iverilog") is not None and shutil.which("vvp") is not None
-    if not (has_verilator or has_iverilog):
-        pytest.skip("Neither verilator nor iverilog/vvp is installed in PATH")
-
+def test_rtl_lockstep_regression_when_verilator_installed() -> None:
+    if shutil.which("verilator") is None:
+        pytest.skip("verilator is not installed in PATH")
+    if not (MANUSCRIPT_DIR / "manuscript" / "simulator.py").is_file():
+        pytest.skip(f"Manuscript checkout not found at {MANUSCRIPT_DIR}")
     subprocess.run(
-        [sys.executable, str(NUCLEUS_ROOT / "scripts" / "run_cosim.py"), "--seeds", "2", "--count", "200"],
+        [sys.executable, str(NUCLEUS_ROOT / "scripts" / "run_regression.py"),
+         "--manuscript-dir", str(MANUSCRIPT_DIR), "--fuzz-seeds", "8"],
         cwd=NUCLEUS_ROOT,
         check=True,
     )
 
 
-def test_formal_decoder_and_mpu_when_sby_installed() -> None:
+@pytest.mark.parametrize("deck", ["nucleus_decoder.sby", "nucleus_clic_interconnect.sby"])
+def test_formal_when_sby_installed(deck: str) -> None:
     if shutil.which("sby") is None:
         pytest.skip("SymbiYosys (sby) is not installed in PATH")
-
-    subprocess.run(
-        ["sby", "-f", str(NUCLEUS_ROOT / "formal" / "nucleus_decoder.sby")],
-        cwd=NUCLEUS_ROOT,
-        check=True,
-    )
+    subprocess.run(["sby", "-f", str(NUCLEUS_ROOT / "formal" / deck)], cwd=NUCLEUS_ROOT, check=True)

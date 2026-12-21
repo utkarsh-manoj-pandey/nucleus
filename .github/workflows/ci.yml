@@ -5,14 +5,15 @@ on:
     branches: [ main ]
   pull_request:
     branches: [ main ]
+  workflow_dispatch:
 
 jobs:
+  # Golden-ISS firmware tests, ISA contract sync checks, structural checks, C99 HAL
   static-iss-and-hal:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Check out companion Manuscript ISA repo if accessible
-        continue-on-error: true
+      - name: Check out the Manuscript ISA repo (golden model + toolchain)
         uses: actions/checkout@v4
         with:
           repository: ${{ github.repository_owner }}/manuscript
@@ -20,27 +21,55 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Install pytest
-        run: pip install pytest
-      - name: Run C99 HAL strict syntax check
+      - run: pip install pytest
+      - name: C99 HAL strict syntax check
         run: make hal_check
-      - name: Run Nucleus test suite (standalone or linked with Manuscript)
-        run: |
-          if [ -f "manuscript/spec/ms32_isa.json" ]; then
-            MANUSCRIPT_DIR="$PWD/manuscript" pytest -v
-          else
-            NUCLEUS_STANDALONE=1 pytest -v
-          fi
+      - name: Nucleus test suite (golden ISS, contract sync, structure)
+        run: MANUSCRIPT_DIR="$PWD/manuscript" pytest -v --deselect tests/test_rtl_simulation_optional.py
 
-  rtl-sim-and-formal:
+  # Verilator lint, peripheral bench, lockstep co-simulation against the golden ISS, formal
+  rtl-verification:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Install Verilator and Icarus Verilog
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y verilator iverilog
-      - name: Run Verilator structural lint on nucleus_soc_top
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository_owner }}/manuscript
+          path: manuscript
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: YosysHQ/setup-oss-cad-suite@v3
+      - name: Verilator lint (-Wall) of nucleus_soc_top
         run: make lint
-      - name: Run standalone peripheral verification suite
+      - name: Peripheral self-checking bench (Icarus)
         run: make sim_periph
+      - name: Lockstep co-simulation regression (directed + demos + 100 fuzz programs)
+        run: python3 scripts/run_regression.py --manuscript-dir "$PWD/manuscript" --fuzz-seeds 100 -j 4
+      - name: Formal proofs with SymbiYosys (decoder + MPU, CLIC + interconnect)
+        run: make formal
+
+  # Open-source synthesis + place & route for the Tang Primer 25K (GW5A-LV25MG121)
+  fpga-tang-primer-25k:
+    runs-on: ubuntu-latest
+    timeout-minutes: 330   # routing at 70% utilisation takes a while on 2-core runners
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository_owner }}/manuscript
+          path: manuscript
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: YosysHQ/setup-oss-cad-suite@v3
+      - name: Synthesize, place, route, check timing and pack the bitstream
+        run: MANUSCRIPT_DIR="$PWD/manuscript" ./fpga/tang_primer_25k/build_oss_gw5a.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nucleus-tang-primer-25k
+          path: |
+            build/oss_gw5a/nucleus_tang_primer_25k.fs
+            build/oss_gw5a/utilization.txt
+            build/oss_gw5a/pnr_report.json
+            build/fw/bootrom.word.hex

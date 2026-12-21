@@ -1,78 +1,158 @@
 // =============================================================================
-// Nucleus 32-bit CPU SoC - Sipeed Tang Primer 25K Dock (GW5A-LV25MG121)
-// Physical Pin Constraints (.cst) for Gowin EDA
-//
-// NOTE: Always cross-check PMOD / Dual-Purpose Pin settings in Gowin IDE
-// (Project -> Configuration -> Place & Route -> Dual-Purpose Pin: Enable SSPI/DONE
-// if using configuration SPI flash pins as user XIP Flash master).
-// Cross-check PMOD header pinout against Tang_Primer_25K_Dock_60033_Schematic.pdf
-// for your specific board revision before flashing hardware.
+// Nucleus 32-bit CPU SoC - Sipeed Tang Primer 25K Dock (GW5A-LV25MG121) pin constraints
+// Source of truth: Sipeed's TangPrimer-25K-example .cst files and the LiteX board
+// definition (litex-boards sipeed_tang_primer_25k.py / extensions/sipeed.py).
+// Dual-purpose pins used here: MSPI (flash), READY (E8), DONE (D7).
+// Gowin IDE: Project > Configuration > Dual-Purpose Pin > enable MSPI, READY, DONE as GPIO.
+// Open-source flow: gowin_pack --mspi_as_gpio --ready_as_gpio --done_as_gpio
 // =============================================================================
 
-// ---- 50 MHz Core Board Oscillator ----
+// ---- Clock / buttons / UART / LEDs
 IO_LOC  "clk_50m_i" E2;
 IO_PORT "clk_50m_i" IO_TYPE=LVCMOS33 PULL_MODE=NONE BANK_VCCIO=3.3;
-
-// ---- Dock Push Buttons (S1 = Reset, S2 = User GPIO0) ----
-IO_LOC  "btn_s1_i" H11;
-IO_PORT "btn_s1_i" IO_TYPE=LVCMOS33 PULL_MODE=DOWN BANK_VCCIO=3.3;
-
-IO_LOC  "btn_s2_i" H10;
-IO_PORT "btn_s2_i" IO_TYPE=LVCMOS33 PULL_MODE=DOWN BANK_VCCIO=3.3;
-
-// ---- USB-C BL616 On-Board UART Console (115200 8N1) ----
+IO_LOC  "btn_s1_ni" H11;
+IO_PORT "btn_s1_ni" IO_TYPE=LVCMOS33 PULL_MODE=UP BANK_VCCIO=3.3;
+IO_LOC  "btn_s2_ni" H10;
+IO_PORT "btn_s2_ni" IO_TYPE=LVCMOS33 PULL_MODE=UP BANK_VCCIO=3.3;
 IO_LOC  "uart_rx_i" B3;
 IO_PORT "uart_rx_i" IO_TYPE=LVCMOS33 PULL_MODE=UP BANK_VCCIO=3.3;
-
 IO_LOC  "uart_tx_o" C3;
 IO_PORT "uart_tx_o" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=3.3;
+IO_LOC  "led_ready_no" E8;
+IO_PORT "led_ready_no" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=3.3;
+IO_LOC  "led_done_no" D7;
+IO_PORT "led_done_no" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=3.3;
 
-// ---- Status LEDs ----
-IO_LOC  "led_heartbeat_o" E8;
-IO_PORT "led_heartbeat_o" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=3.3;
-
-IO_LOC  "led_halted_o" C11;
-IO_PORT "led_halted_o" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=3.3;
-
-// ---- On-Board 64-Mbit (8 MB) SPI NOR Flash (Dedicated Core Pins) ----
-// Enable MSPI/SSPI as regular I/O in Gowin Dual-Purpose Pin configuration
-IO_LOC  "flash_cs_no"  K10;
-IO_PORT "flash_cs_no"  IO_TYPE=LVCMOS33 PULL_MODE=UP DRIVE=8 BANK_VCCIO=3.3;
-IO_LOC  "flash_sck_o"  L10;
-IO_PORT "flash_sck_o"  IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=3.3;
-IO_LOC  "flash_mosi_o" M9;
+// ---- On-module SPI NOR flash (MSPI dual-purpose pins: enable 'MSPI as GPIO')
+IO_LOC  "flash_cs_no" E6;
+IO_PORT "flash_cs_no" IO_TYPE=LVCMOS33 PULL_MODE=UP DRIVE=8 BANK_VCCIO=3.3;
+IO_LOC  "flash_sck_o" E7;
+IO_PORT "flash_sck_o" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=3.3;
+IO_LOC  "flash_mosi_o" D6;
 IO_PORT "flash_mosi_o" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=3.3;
-IO_LOC  "flash_miso_i" K9;
+IO_LOC  "flash_miso_i" E5;
 IO_PORT "flash_miso_i" IO_TYPE=LVCMOS33 PULL_MODE=UP BANK_VCCIO=3.3;
+IO_LOC  "flash_wp_no" D5;
+IO_PORT "flash_wp_no" IO_TYPE=LVCMOS33 PULL_MODE=UP DRIVE=8 BANK_VCCIO=3.3;
+IO_LOC  "flash_hold_no" E4;
+IO_PORT "flash_hold_no" IO_TYPE=LVCMOS33 PULL_MODE=UP DRIVE=8 BANK_VCCIO=3.3;
 
-// ---- Dual-Board PMOD1 HIL_LINK (Cross-wired between Board #0 & Board #1) ----
-// Remember: Connect common GND ONLY between boards; NEVER connect 3.3V!
-IO_LOC  "hil_tx_clk_o"    G11;
-IO_PORT "hil_tx_clk_o"    IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=3.3;
-IO_LOC  "hil_tx_data_o[0]" G10;
+// ---- PMOD J4 - HIL-Link TX (J4 pin n -> peer J5 pin n; common GND only, never 3V3)
+IO_LOC  "hil_tx_clk_o" G11;
+IO_PORT "hil_tx_clk_o" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=3.3;
+IO_LOC  "hil_tx_data_o[0]" D11;
 IO_PORT "hil_tx_data_o[0]" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=3.3;
-IO_LOC  "hil_tx_data_o[1]" D11;
+IO_LOC  "hil_tx_data_o[1]" B11;
 IO_PORT "hil_tx_data_o[1]" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=3.3;
-IO_LOC  "hil_tx_data_o[2]" D10;
+IO_LOC  "hil_tx_data_o[2]" C11;
 IO_PORT "hil_tx_data_o[2]" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=3.3;
-IO_LOC  "hil_tx_data_o[3]" B11;
+IO_LOC  "hil_tx_data_o[3]" G10;
 IO_PORT "hil_tx_data_o[3]" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=3.3;
-IO_LOC  "hil_tx_valid_o"  B10;
-IO_PORT "hil_tx_valid_o"  IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=3.3;
+IO_LOC  "hil_tx_valid_o" D10;
+IO_PORT "hil_tx_valid_o" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=3.3;
 
-IO_LOC  "hil_rx_clk_i"    J11;
-IO_PORT "hil_rx_clk_i"    IO_TYPE=LVCMOS33 PULL_MODE=DOWN BANK_VCCIO=3.3;
-IO_LOC  "hil_rx_data_i[0]" J10;
+// ---- PMOD J5 - HIL-Link RX
+IO_LOC  "hil_rx_clk_i" A11;
+IO_PORT "hil_rx_clk_i" IO_TYPE=LVCMOS33 PULL_MODE=DOWN BANK_VCCIO=3.3;
+IO_LOC  "hil_rx_data_i[0]" E11;
 IO_PORT "hil_rx_data_i[0]" IO_TYPE=LVCMOS33 PULL_MODE=DOWN BANK_VCCIO=3.3;
-IO_LOC  "hil_rx_data_i[1]" A11;
+IO_LOC  "hil_rx_data_i[1]" K11;
 IO_PORT "hil_rx_data_i[1]" IO_TYPE=LVCMOS33 PULL_MODE=DOWN BANK_VCCIO=3.3;
-IO_LOC  "hil_rx_data_i[2]" A10;
+IO_LOC  "hil_rx_data_i[2]" L5;
 IO_PORT "hil_rx_data_i[2]" IO_TYPE=LVCMOS33 PULL_MODE=DOWN BANK_VCCIO=3.3;
-IO_LOC  "hil_rx_data_i[3]" C10;
+IO_LOC  "hil_rx_data_i[3]" A10;
 IO_PORT "hil_rx_data_i[3]" IO_TYPE=LVCMOS33 PULL_MODE=DOWN BANK_VCCIO=3.3;
-IO_LOC  "hil_rx_valid_i"  E10;
-IO_PORT "hil_rx_valid_i"  IO_TYPE=LVCMOS33 PULL_MODE=DOWN BANK_VCCIO=3.3;
+IO_LOC  "hil_rx_valid_i" E10;
+IO_PORT "hil_rx_valid_i" IO_TYPE=LVCMOS33 PULL_MODE=DOWN BANK_VCCIO=3.3;
 
-// ---- Board ID Strap Pin (GND = Board #0 Initiator, 3.3V = Board #1 Peer) ----
-IO_LOC  "board_id_strap_i" F10;
+// ---- PMOD J6 - I2C0 (add 4.7k external pull-ups), GPIO[4:1], PWM0, board-ID strap
+IO_LOC  "i2c_scl_io" F5;
+IO_PORT "i2c_scl_io" IO_TYPE=LVCMOS33 PULL_MODE=UP DRIVE=8 BANK_VCCIO=3.3;
+IO_LOC  "i2c_sda_io" G7;
+IO_PORT "i2c_sda_io" IO_TYPE=LVCMOS33 PULL_MODE=UP DRIVE=8 BANK_VCCIO=3.3;
+IO_LOC  "pmod_gpio_io[0]" H8;
+IO_PORT "pmod_gpio_io[0]" IO_TYPE=LVCMOS33 PULL_MODE=UP DRIVE=8 BANK_VCCIO=3.3;
+IO_LOC  "pmod_gpio_io[1]" H5;
+IO_PORT "pmod_gpio_io[1]" IO_TYPE=LVCMOS33 PULL_MODE=UP DRIVE=8 BANK_VCCIO=3.3;
+IO_LOC  "pmod_gpio_io[2]" G5;
+IO_PORT "pmod_gpio_io[2]" IO_TYPE=LVCMOS33 PULL_MODE=UP DRIVE=8 BANK_VCCIO=3.3;
+IO_LOC  "pmod_gpio_io[3]" G8;
+IO_PORT "pmod_gpio_io[3]" IO_TYPE=LVCMOS33 PULL_MODE=UP DRIVE=8 BANK_VCCIO=3.3;
+IO_LOC  "pwm0_o" H7;
+IO_PORT "pwm0_o" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=3.3;
+IO_LOC  "board_id_strap_i" J5;
 IO_PORT "board_id_strap_i" IO_TYPE=LVCMOS33 PULL_MODE=DOWN BANK_VCCIO=3.3;
+
+// ---- J3 header - optional Sipeed SDR SDRAM module (idle unless ENABLE_SDRAM=1)
+IO_LOC  "sdram_clk_o" E3;
+IO_PORT "sdram_clk_o" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=3.3;
+IO_LOC  "sdram_cs_no" K9;
+IO_PORT "sdram_cs_no" IO_TYPE=LVCMOS33 PULL_MODE=UP DRIVE=8 BANK_VCCIO=3.3;
+IO_LOC  "sdram_ras_no" L10;
+IO_PORT "sdram_ras_no" IO_TYPE=LVCMOS33 PULL_MODE=UP DRIVE=8 BANK_VCCIO=3.3;
+IO_LOC  "sdram_cas_no" K10;
+IO_PORT "sdram_cas_no" IO_TYPE=LVCMOS33 PULL_MODE=UP DRIVE=8 BANK_VCCIO=3.3;
+IO_LOC  "sdram_we_no" J7;
+IO_PORT "sdram_we_no" IO_TYPE=LVCMOS33 PULL_MODE=UP DRIVE=8 BANK_VCCIO=3.3;
+IO_LOC  "sdram_ba_o[0]" L9;
+IO_PORT "sdram_ba_o[0]" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=3.3;
+IO_LOC  "sdram_ba_o[1]" K8;
+IO_PORT "sdram_ba_o[1]" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=3.3;
+IO_LOC  "sdram_addr_o[0]" F6;
+IO_PORT "sdram_addr_o[0]" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=3.3;
+IO_LOC  "sdram_addr_o[1]" F7;
+IO_PORT "sdram_addr_o[1]" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=3.3;
+IO_LOC  "sdram_addr_o[2]" J10;
+IO_PORT "sdram_addr_o[2]" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=3.3;
+IO_LOC  "sdram_addr_o[3]" J11;
+IO_PORT "sdram_addr_o[3]" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=3.3;
+IO_LOC  "sdram_addr_o[4]" K7;
+IO_PORT "sdram_addr_o[4]" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=3.3;
+IO_LOC  "sdram_addr_o[5]" H2;
+IO_PORT "sdram_addr_o[5]" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=3.3;
+IO_LOC  "sdram_addr_o[6]" H1;
+IO_PORT "sdram_addr_o[6]" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=3.3;
+IO_LOC  "sdram_addr_o[7]" H4;
+IO_PORT "sdram_addr_o[7]" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=3.3;
+IO_LOC  "sdram_addr_o[8]" G4;
+IO_PORT "sdram_addr_o[8]" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=3.3;
+IO_LOC  "sdram_addr_o[9]" J2;
+IO_PORT "sdram_addr_o[9]" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=3.3;
+IO_LOC  "sdram_addr_o[10]" J8;
+IO_PORT "sdram_addr_o[10]" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=3.3;
+IO_LOC  "sdram_addr_o[11]" J1;
+IO_PORT "sdram_addr_o[11]" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=3.3;
+IO_LOC  "sdram_addr_o[12]" D1;
+IO_PORT "sdram_addr_o[12]" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=3.3;
+IO_LOC  "sdram_dq_io[0]" K2;
+IO_PORT "sdram_dq_io[0]" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=3.3;
+IO_LOC  "sdram_dq_io[1]" K1;
+IO_PORT "sdram_dq_io[1]" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=3.3;
+IO_LOC  "sdram_dq_io[2]" L1;
+IO_PORT "sdram_dq_io[2]" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=3.3;
+IO_LOC  "sdram_dq_io[3]" L2;
+IO_PORT "sdram_dq_io[3]" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=3.3;
+IO_LOC  "sdram_dq_io[4]" K4;
+IO_PORT "sdram_dq_io[4]" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=3.3;
+IO_LOC  "sdram_dq_io[5]" J4;
+IO_PORT "sdram_dq_io[5]" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=3.3;
+IO_LOC  "sdram_dq_io[6]" G1;
+IO_PORT "sdram_dq_io[6]" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=3.3;
+IO_LOC  "sdram_dq_io[7]" G2;
+IO_PORT "sdram_dq_io[7]" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=3.3;
+IO_LOC  "sdram_dq_io[8]" E1;
+IO_PORT "sdram_dq_io[8]" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=3.3;
+IO_LOC  "sdram_dq_io[9]" A1;
+IO_PORT "sdram_dq_io[9]" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=3.3;
+IO_LOC  "sdram_dq_io[10]" F2;
+IO_PORT "sdram_dq_io[10]" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=3.3;
+IO_LOC  "sdram_dq_io[11]" F1;
+IO_PORT "sdram_dq_io[11]" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=3.3;
+IO_LOC  "sdram_dq_io[12]" B2;
+IO_PORT "sdram_dq_io[12]" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=3.3;
+IO_LOC  "sdram_dq_io[13]" C2;
+IO_PORT "sdram_dq_io[13]" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=3.3;
+IO_LOC  "sdram_dq_io[14]" L4;
+IO_PORT "sdram_dq_io[14]" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=3.3;
+IO_LOC  "sdram_dq_io[15]" L3;
+IO_PORT "sdram_dq_io[15]" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=3.3;

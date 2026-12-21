@@ -4,7 +4,7 @@
 ; Configures Stack, KSP, .bss zeroing, CLIC Mode-1 VTBASE, & calls main(hart_id)
 ; =============================================================================
 
-.extern _stack_top
+.extern __kernel_stack_top
 .extern _bss_start
 .extern _bss_end
 .extern nucleus_trap_vector_base
@@ -14,7 +14,7 @@
 .global _start
 
 _start:
-    la      sp, _stack_top
+    la      sp, __kernel_stack_top
     csrw    ksp, sp
 
     ; Install Vectored CLIC Mode-1 Base (bit[0] = 1)

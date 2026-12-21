@@ -7,7 +7,9 @@
 
 `timescale 1ns/1ps
 
-module tb_nucleus_soc;
+module tb_nucleus_soc #(
+  parameter bit MUL_FAST = 1'b0
+);
 
   logic        clk = 1'b0;
   logic        rst_n = 1'b0;
@@ -70,7 +72,7 @@ module tb_nucleus_soc;
           end else begin
             wb_dat_i <= wb_sdram_mem[wb_adr[15:2]];
           end
-        end else if (wb_adr[31:16] == 16'h3000) begin
+        end else if (wb_adr[31:23] == 9'h060) begin   // 0x3000_0000..0x307F_FFFF (8 MB XIP window, 64 KB aliased)
           wb_ack <= 1'b1;
           if (wb_we) begin
             if (wb_sel[0]) wb_flash_mem[wb_adr[15:2]][7:0]   <= wb_dat_o[7:0];
@@ -92,6 +94,7 @@ module tb_nucleus_soc;
     .DEFAULT_BAUD     (115_200),
     .TCM_KB           (96),
     .ENABLE_FPU       (1'b0),
+    .MUL_FAST         (MUL_FAST),
     .ENABLE_SDRAM     (1'b0),
     .EXT_BUS_AXI4LITE (1'b0),
     .EXT_XIP_OVERRIDE (1'b1),
@@ -194,6 +197,7 @@ module tb_nucleus_soc;
   longint      max_cycles = 200000;
   string       boot_hex_path = "";
   string       tcm_hex_path  = "";
+  string       flash_hex_path = "";
   string       cosim_path    = "";
   logic [31:0] term_exit_code = 32'd0;
 
@@ -205,8 +209,13 @@ module tb_nucleus_soc;
     if ($value$plusargs("BOOT_HEX=%s", boot_hex_path)) begin
       $readmemh(boot_hex_path, dut.u_boot_rom.rom_mem);
     end
+    // Optional SPI-flash contents (64 KB window, aliased across 0x3000_0000..: so an
+    // image at index 0 is seen at both 0x3020_0000 and 0x3030_0000 by the boot ROM)
+    if ($value$plusargs("FLASH_HEX=%s", flash_hex_path)) begin
+      $readmemh(flash_hex_path, wb_flash_mem);
+    end
     if ($value$plusargs("TCM_HEX=%s", tcm_hex_path)) begin
-      $readmemh(tcm_hex_path, dut.u_tcm_ram.bank0_mem);
+      $readmemh(tcm_hex_path, dut.u_tcm_ram.g_bank[0].mem);
     end
     if ($value$plusargs("COSIM_LOG=%s", cosim_path)) begin
       cosim_fd = $fopen(cosim_path, "w");
