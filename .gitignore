@@ -100,3 +100,5 @@ Thumbs.db
 .env.*
 *.pem
 *.key
+*.lmskey
+*.lmskey.lock

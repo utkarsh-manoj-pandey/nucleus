@@ -1,0 +1,22 @@
+[tasks]
+bmc
+prove
+
+[options]
+bmc: mode bmc
+bmc: depth 20
+prove: mode prove
+prove: depth 14
+
+[engines]
+smtbmc bitwuzla
+
+[script]
+plugin -i slang
+read_slang -DFORMAL --top nucleus_clic_formal ms32_isa_pkg.sv ms32_clic.sv nucleus_clic_formal.sv
+prep -top nucleus_clic_formal
+
+[files]
+rtl/include/ms32_isa_pkg.sv
+rtl/core/ms32_clic.sv
+formal/nucleus_clic_formal.sv

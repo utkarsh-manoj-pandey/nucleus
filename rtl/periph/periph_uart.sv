@@ -27,6 +27,12 @@ module periph_uart #(
   output logic        uart_tx_o,
   input  logic        uart_rx_i,
 
+  // Debug link sharing the serial pins (tie the inputs to 0 when unused)
+  input  logic        tx_hold_i,       // do not start another character
+  output logic        tx_busy_o,       // a character is on the line
+  input  logic        rx_inject_i,     // debugger console input: push one byte into the RX FIFO
+  input  logic [7:0]  rx_inject_data_i,
+
   // Interrupt (IRQ2)
   output logic        irq_o
 );
@@ -68,6 +74,7 @@ module periph_uart #(
   logic [15:0] rx_baud_cnt_q;
 
   assign uart_tx_o = tx_busy_q ? tx_shift_q[0] : 1'b1;
+  assign tx_busy_o = tx_busy_q;
 
   wire bus_wr_tx  = req_i && we_i  && (addr_off_i == 8'h00);
   wire bus_rd_rx  = req_i && !we_i && (addr_off_i == 8'h04);
@@ -145,7 +152,7 @@ module periph_uart #(
 
       // TX Shift FSM
       if (!tx_busy_q) begin
-        if (!tx_empty) begin
+        if (tx_fifo_pop) begin
           tx_busy_q     <= 1'b1;
           tx_shift_q    <= {1'b1, tx_fifo[tx_rd_ptr_q], 1'b0}; // Stop, D[7:0], Start
           tx_bit_idx_q  <= 4'd9;
@@ -198,7 +205,7 @@ module periph_uart #(
       // RX FIFO management
       if (rx_fifo_push) begin
         if (!rx_full) begin
-          rx_fifo[rx_wr_ptr_q] <= rx_shift_q;
+          rx_fifo[rx_wr_ptr_q] <= rx_inject_i ? rx_inject_data_i : rx_shift_q;
           rx_wr_ptr_q          <= rx_wr_ptr_q + 4'd1;
         end else begin
           rx_overrun_q <= 1'b1;
@@ -215,8 +222,8 @@ module periph_uart #(
     end
   end
 
-  assign tx_fifo_pop  = !tx_busy_q && !tx_empty;
-  assign rx_fifo_push = rx_busy_q && (rx_baud_cnt_q == 16'd0) && (rx_bit_idx_q == 4'd9) && (rx_sync_q[2] == 1'b1);
+  assign tx_fifo_pop  = !tx_busy_q && !tx_empty && !tx_hold_i;
+  assign rx_fifo_push = rx_inject_i || (rx_busy_q && (rx_baud_cnt_q == 16'd0) && (rx_bit_idx_q == 4'd9) && (rx_sync_q[2] == 1'b1));
 
   assign irq_o = (irq_ctrl_q[0] && !rx_empty) || (irq_ctrl_q[1] && tx_empty);
 

@@ -2,6 +2,9 @@
 // Nucleus 32-bit CPU SoC - SPI0 Master & 8 MB XIP Flash Reader
 // MMIO: 0xF000_2000 (IRQ4) | Memory-Mapped XIP: 0x3000_0000 .. 0x307F_FFFF
 // Supports Tang Primer 25K 64-Mbit (8 MB) SPI NOR Flash (0x03 Read Command)
+// Streaming: after an XIP word the flash stays selected with SCK stopped. If the next word is
+// the following address it costs 32 SCK cycles instead of 64. Any other access, and any MMIO
+// write to this block, first deselects the flash for GAP_CYCLES.
 // License: Solderpad Hardware License v2.1 (SPDX: Apache-2.0 WITH SHL-2.1)
 // =============================================================================
 
@@ -52,11 +55,15 @@ module periph_spi_xip (
   wire spi_autocs = ctrl_q[3];
   wire xip_mode   = ctrl_q[8];
 
+  localparam logic [2:0] GAP_CYCLES = 3'd4;      // CS high >= 50 ns up to 80 MHz
+
   typedef enum logic [2:0] {
     SPI_IDLE     = 3'd0,
     SPI_MMIO_XFR = 3'd1,
     SPI_XIP_CMD  = 3'd2,
-    SPI_XIP_DATA = 3'd3
+    SPI_XIP_DATA = 3'd3,
+    SPI_XIP_HOLD = 3'd4,   // word done, stream still open
+    SPI_GAP      = 3'd5    // CS high between two transactions
   } spi_state_t;
 
   spi_state_t  state_q;
@@ -66,15 +73,21 @@ module periph_spi_xip (
   logic [31:0] shreg_tx_q;
   logic [31:0] shreg_rx_q;
   logic        half_phase_q;
+  logic [23:2] next_addr_q;       // word the open stream delivers next
+  logic [2:0]  gap_q;
+  logic        pend_xip_q, pend_mmio_q;   // transaction to start after the gap
 
   wire _unused_xip_lo = |xip_addr_i[1:0];
 
-  assign xip_gnt_o = (state_q == SPI_IDLE);
+  assign xip_gnt_o = (state_q == SPI_IDLE) || (state_q == SPI_XIP_HOLD);
+  wire   spi_ready = (state_q == SPI_IDLE) || (state_q == SPI_XIP_HOLD) || ((state_q == SPI_GAP) && !pend_xip_q && !pend_mmio_q);
 
   always_comb begin
     spi_cs_no = 4'b1111;
-    if (state_q == SPI_XIP_CMD || state_q == SPI_XIP_DATA) begin
+    if (state_q == SPI_XIP_CMD || state_q == SPI_XIP_DATA || state_q == SPI_XIP_HOLD) begin
       spi_cs_no = 4'b1110; // CS0 active low for XIP Flash
+    end else if (state_q == SPI_GAP) begin
+      spi_cs_no = 4'b1111;
     end else if (spi_autocs) begin
       spi_cs_no = (state_q == SPI_MMIO_XFR) ? ~cs_mask_q : 4'b1111;
     end else begin
@@ -82,7 +95,7 @@ module periph_spi_xip (
     end
   end
 
-  assign spi_sck_o  = (state_q == SPI_IDLE) ? spi_cpol : sck_q;
+  assign spi_sck_o  = ((state_q == SPI_IDLE) || (state_q == SPI_GAP)) ? spi_cpol : sck_q;
   assign spi_mosi_o = shreg_tx_q[31];
 
   wire [15:0] eff_div = (clk_div_q == 16'd0) ? 16'd0 : clk_div_q;
@@ -101,6 +114,10 @@ module periph_spi_xip (
       shreg_tx_q     <= 32'd0;
       shreg_rx_q     <= 32'd0;
       half_phase_q   <= 1'b0;
+      next_addr_q    <= '0;
+      gap_q          <= 3'd0;
+      pend_xip_q     <= 1'b0;
+      pend_mmio_q    <= 1'b0;
       mmio_rvalid_o  <= 1'b0;
       mmio_rdata_o   <= 32'd0;
       xip_rvalid_o   <= 1'b0;
@@ -115,7 +132,7 @@ module periph_spi_xip (
       if (mmio_req_i && !mmio_we_i) begin
         case (mmio_off_i)
           8'h00: mmio_rdata_o <= ctrl_q;
-          8'h04: mmio_rdata_o <= {29'd0, rx_valid_q, (state_q == SPI_IDLE), (state_q != SPI_IDLE)};
+          8'h04: mmio_rdata_o <= {29'd0, rx_valid_q, spi_ready, !spi_ready};
           8'h08: mmio_rdata_o <= 32'd0;
           8'h0C: begin
             mmio_rdata_o <= {24'd0, rx_byte_q};
@@ -153,6 +170,7 @@ module periph_spi_xip (
               xip_err_o    <= 1'b1;
             end else begin
               state_q        <= SPI_XIP_CMD;
+              next_addr_q    <= xip_addr_i[23:2];
               shreg_tx_q     <= {8'h03, xip_addr_i[23:2], 2'b00}; // 0x03 Read + 24-bit word addr
               shreg_rx_q     <= 32'd0;
               bit_cnt_q      <= 6'd31;
@@ -226,7 +244,8 @@ module periph_spi_xip (
                 // Little-endian reorder: byte0=[7:0], byte1=[15:8], byte2=[23:16], byte3=[31:24]
                 xip_rdata_o  <= {shreg_rx_q[7:0], shreg_rx_q[15:8], shreg_rx_q[23:16], shreg_rx_q[31:24]};
                 xip_rvalid_o <= 1'b1;
-                state_q      <= SPI_IDLE;
+                next_addr_q  <= next_addr_q + 22'd1;
+                state_q      <= SPI_XIP_HOLD;
               end else begin
                 bit_cnt_q <= bit_cnt_q - 6'd1;
               end
@@ -234,8 +253,50 @@ module periph_spi_xip (
           end
         end
 
+        SPI_XIP_HOLD: begin
+          bit_cnt_q <= 6'd31;
+          div_cnt_q <= eff_div;
+          gap_q     <= GAP_CYCLES;
+          if (mmio_req_i && mmio_we_i) begin
+            state_q <= SPI_GAP;                             // registers may change CS or the mode
+          end else if (xip_req_i) begin
+            if (xip_we_i || !xip_mode) begin
+              xip_rvalid_o <= 1'b1;
+              xip_err_o    <= 1'b1;
+            end else if ((xip_addr_i[23:2] == next_addr_q) && (next_addr_q != 22'd0)) begin
+              state_q      <= SPI_XIP_DATA;                 // the stream continues
+            end else begin
+              pend_xip_q   <= 1'b1;
+              next_addr_q  <= xip_addr_i[23:2];
+              shreg_tx_q   <= {8'h03, xip_addr_i[23:2], 2'b00};
+              state_q      <= SPI_GAP;
+            end
+          end
+        end
+
+        SPI_GAP: begin
+          bit_cnt_q <= pend_xip_q ? 6'd31 : 6'd7;
+          div_cnt_q <= eff_div;
+          sck_q     <= pend_xip_q ? 1'b0 : spi_cpol;
+          if (gap_q != 3'd0) begin
+            gap_q <= gap_q - 3'd1;
+          end else begin
+            state_q     <= spi_state_t'(pend_xip_q ? SPI_XIP_CMD : pend_mmio_q ? SPI_MMIO_XFR : SPI_IDLE);
+            pend_xip_q  <= 1'b0;
+            pend_mmio_q <= 1'b0;
+          end
+        end
+
         default: state_q <= SPI_IDLE;
       endcase
+
+      // A byte written while the stream is open or being closed is sent right after the gap
+      if (mmio_req_i && mmio_we_i && (mmio_off_i == 8'h08) && spi_enable &&
+          ((state_q == SPI_XIP_HOLD) || ((state_q == SPI_GAP) && !pend_xip_q && !pend_mmio_q && (gap_q != 3'd0)))) begin
+        pend_mmio_q <= 1'b1;
+        shreg_tx_q  <= {mmio_wdata_i[7:0], 24'd0};
+        shreg_rx_q  <= 32'd0;
+      end
     end
   end
 

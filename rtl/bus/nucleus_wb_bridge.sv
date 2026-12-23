@@ -19,6 +19,7 @@ module nucleus_wb_bridge (
   input  logic [3:0]  be_i,
   input  logic [31:0] wdata_i,
   input  logic        lock_i,
+  input  logic        abort_i,       // the interconnect gave up on the pending transfer
   output logic        rsp_valid_o,
   output logic [31:0] rsp_rdata_o,
   output logic        rsp_err_o,
@@ -76,7 +77,9 @@ module nucleus_wb_bridge (
         end
 
         WB_WAIT: begin
-          if (wb_ack_i || wb_err_i) begin
+          if (abort_i) begin
+            state_q <= WB_IDLE;      // dropping CYC ends the cycle (Wishbone B4 section 3.1.3)
+          end else if (wb_ack_i || wb_err_i) begin
             state_q     <= WB_IDLE;
             rsp_valid_o <= 1'b1;
             rsp_rdata_o <= wb_dat_i;

@@ -42,17 +42,44 @@ jobs:
       - uses: YosysHQ/setup-oss-cad-suite@v3
       - name: Verilator lint (-Wall) of nucleus_soc_top
         run: make lint
-      - name: Peripheral self-checking bench (Icarus)
-        run: make sim_periph
-      - name: Lockstep co-simulation regression (directed + demos + 100 fuzz programs)
+      - name: Peripheral bench, SDRAM controller bench, two boards over the HIL-Link (Icarus)
+        run: |
+          make sim_periph
+          make sim_sdram
+          make sim_hil MANUSCRIPT_DIR="$PWD/manuscript"
+      - name: Lockstep co-simulation regression (directed + demos + 100 fuzz programs + storms)
         run: python3 scripts/run_regression.py --manuscript-dir "$PWD/manuscript" --fuzz-seeds 100 -j 4
-      - name: Formal proofs with SymbiYosys (decoder + MPU, CLIC + interconnect)
+      - name: Virtual board (serial loader, debugger, bus errors, secure boot)
+        run: |
+          pip install pytest
+          MANUSCRIPT_DIR="$PWD/manuscript" pytest -v tests/test_debug_link.py tests/test_secure_boot.py
+      - name: Formal proofs with SymbiYosys (decoder + MPU, CLIC, interconnect)
         run: make formal
+
+  # The same lockstep regression for the other build options
+  rtl-variants:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        option: [mul-fast, axi, sdram, fpu]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository_owner }}/manuscript
+          path: manuscript
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: YosysHQ/setup-oss-cad-suite@v3
+      - name: Lockstep regression with --${{ matrix.option }}
+        run: python3 scripts/run_regression.py --manuscript-dir "$PWD/manuscript" --${{ matrix.option }} -j 4
 
   # Open-source synthesis + place & route for the Tang Primer 25K (GW5A-LV25MG121)
   fpga-tang-primer-25k:
     runs-on: ubuntu-latest
-    timeout-minutes: 330   # routing at 70% utilisation takes a while on 2-core runners
+    timeout-minutes: 330   # routing takes a while on small runners, and more than one seed may be tried
     steps:
       - uses: actions/checkout@v4
       - uses: actions/checkout@v4
@@ -73,3 +100,24 @@ jobs:
             build/oss_gw5a/utilization.txt
             build/oss_gw5a/pnr_report.json
             build/fw/bootrom.word.hex
+
+  # Second board: Radiona ULX3S (Lattice ECP5-85F)
+  fpga-ulx3s:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository_owner }}/manuscript
+          path: manuscript
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: YosysHQ/setup-oss-cad-suite@v3
+      - name: Synthesize, place, route and pack the bitstream
+        run: MANUSCRIPT_DIR="$PWD/manuscript" ./fpga/ulx3s/build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nucleus-ulx3s-85f
+          path: build/ulx3s_85k/nucleus_ulx3s.bit

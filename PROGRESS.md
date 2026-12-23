@@ -1,25 +1,61 @@
-# Nucleus — Progress, History & Roadmap
+# Nucleus: progress, history and roadmap
 
-**Current revision:** `v2.0` · **Updated:** 2026-12-21 · **ISA:** Manuscript-32 `v1.0.1`
-**Stack:** [Manuscript](https://github.com/utkarsh-manoj-pandey/manuscript) (ISA + golden model) → **Nucleus** (SoC) → [Plasma](https://github.com/utkarsh-manoj-pandey/plasma) (RTOS)
+**Current revision:** v3.0 · **Updated:** 2026-12-23 · **ISA:** Manuscript-32 v1.0.1
+**Stack:** [Manuscript](https://github.com/utkarsh-manoj-pandey/manuscript) (instruction set and reference model) → **Nucleus** (hardware) → [Plasma](https://github.com/utkarsh-manoj-pandey/plasma) (operating system)
 
----
+## 1. Status
 
-## 1. Status at a glance
-
-| Work package | Status | Evidence |
+| Part | Status | Evidence |
 | :--- | :--- | :--- |
-| ISA contract: Nucleus generated from and synced to MS32 v1.0.1 | ✅ Done | `make sync`; contract tests in `tests/test_manuscript_contract_sync.py` |
-| CPU core, `MS32IMAB_Zfx`, all v1.0.1 clarifications C-01…C-17 | ✅ Verified in simulation | Lockstep co-simulation, directed tests per clause ([verification](docs/VERIFICATION_AND_SIGNOFF.md)) |
-| SoC: memories, interconnect, 11 peripherals | ✅ Verified in simulation | Lockstep (CPU-visible behaviour), `make sim_periph` |
-| Formal proofs | ✅ 4/4 pass | `make formal` |
-| Boot ROM v2.0 (flash + serial boot) | ✅ Verified | Golden-ISS tests (6) + real ROM booting on the RTL in lockstep |
-| Open-source FPGA flow for Tang Primer 25K | ✅ Bitstream builds and meets timing at a 12.5 MHz SoC clock (16.7 MHz achieved) | `make oss_gowin` |
-| Physical bring-up on Tang Primer 25K | ⏳ Next | Needs a board on the bench: `make flash`, `make load` |
-| `F` extension in lockstep | ⏳ Planned | Golden FP model must first be shown bit-exact |
-| Plasma RTOS port | ⏳ Planned | Builds on the verified trap/MPU/timer behaviour |
+| ISA connection: decoder, CSRs, headers and register tables generated from the Manuscript specification | ✅ Done | `make sync`, `tests/test_manuscript_contract_sync.py` |
+| CPU, all MS32 v1.0.1 rules C-01 to C-17 | ✅ Checked in simulation | `make regress` |
+| Optional FPU | ✅ Checked in simulation, not yet built for an FPGA | `run_regression.py --fpu` |
+| Memories, cache, bus, 11 peripherals | ✅ Checked in simulation and by proofs | `make sim_periph`, `make formal` |
+| SDRAM controller | ✅ Checked in simulation against data sheet timing | `make sim_sdram`, `run_regression.py --sdram` |
+| Boot ROM v3.0 with secure boot | ✅ Checked in simulation | `tests/test_secure_boot.py` |
+| Debugger over the UART | ✅ Checked on the virtual board | `tests/test_debug_link.py` |
+| Virtual board | ✅ Done | `make vboard` |
+| Tang Primer 25K bitstream, 25 MHz | ✅ Builds and meets timing | `make oss_gowin` |
+| ULX3S bitstream, 25 MHz | ✅ Builds and meets timing | `make ulx3s` |
+| **Running on a physical board** | ⏳ **Next** | Needs a board on the bench |
+| Plasma on Nucleus | ⏳ Planned | |
 
 ## 2. Release history
+
+### v3.0 — 2026-12-23: faster, debuggable, and it checks who wrote the program
+
+**New**
+- **Twice the clock on the Tang Primer 25K**: 25 MHz instead of 12.5 MHz, with open-source tools.
+- **4 KB instruction cache** for programs in flash and SDRAM.
+- **Debugger over the console's serial port**: halt, step, breakpoints, watchpoints, memory and registers,
+  with a lock for finished products.
+- **Secure boot** with hash-based LMS signatures (RFC 8554), a minimum security version, and a
+  signing tool.
+- **Virtual board**: the complete chip behind a serial port on your PC. The loader and the debugger
+  work with it exactly as with hardware.
+- **Second board**: Radiona ULX3S (Lattice ECP5).
+- Interrupts no longer wait for a divide to finish: 3 cycles instead of 57.
+- Every bus access is answered or ends in a trap. This is proved for all cases, not only tested.
+
+**Found and fixed: 17 defects** ([list](docs/VERIFICATION_AND_SIGNOFF.md#5-findings-log), F-21 onward). The serious ones:
+- A value loaded from slow memory and used by the very next multiply or divide was wrong, silently (F-22).
+- The FPU failed 12 of 22 groups of tests against exact arithmetic (F-28).
+- A jump to a dead bus hung the CPU (F-21).
+- The boot ROM checked an image in flash and then read it a second time to run it (F-25), and a too
+  large image overwrote the ROM's own stack (F-26).
+- The SDRAM controller had never been simulated or built. It lost requests and read data late, two of the
+  memory's pins were not connected on the Tang Dock, and its clock pin could not be routed (F-32 to F-36).
+
+**New ways of testing**
+- *Storms*: random interrupts, debugger halts and bus delays during random programs. The results must not change.
+- An exact arithmetic reference for floating point, because the ISA's model uses the PC's own.
+- A memory model that checks SDRAM timing, a cycle-count test for constant-time instructions, and
+  tests that drive the virtual board with the real tools.
+
+**Documentation**
+- New: security guide, virtual board and debugger guide. All others were rewritten.
+- The exception and CSR chapters of the register reference are generated from the ISA
+  specification, and a test fails when they differ.
 
 ### v2.0 — 2026-12-21: "verified, and fits the board"
 
@@ -84,44 +120,32 @@ simulated, formal had not run, and no bitstream had been built. Fixes in that re
 included the WDT self-reset glitch in `periph_sysctrl`, boot ROM CRC-32 support, and the
 Verilator `UNOPTFLAT` loop.
 
-## 3. Work breakdown
+## 3. FPGA results
 
-| WBS | Package | Status |
-| :--- | :--- | :--- |
-| 1 | Licensing, governance, CI, release scripts | ✅ |
-| 2 | Manuscript ↔ Nucleus contract sync | ✅ v1.0.1 |
-| 3 | CPU core | ✅ lockstep-verified |
-| 4 | Memories, interconnect, bridges | ✅ banked TCM, bank-conflict arbitration |
-| 5 | Peripherals (11) | ✅ bench + CPU-visible lockstep |
-| 6 | FPGA wrappers and Tang Primer 25K flows | ✅ open flow builds; Gowin IDE script updated |
-| 7 | Boot ROM, BSP, HAL | ✅ v2.0 with serial boot |
-| 8 | Formal, simulation benches, documentation | ✅ |
-| 9 | Physical two-board bring-up + Plasma RTOS | ⏳ next |
+Open-source tools, `TCM_KB=64` on the Tang Primer 25K and 96 on the ULX3S.
 
-## 4. FPGA results (open-source flow, `TCM_KB=64`)
+| | Tang Primer 25K | Tang Primer 25K, `SDRAM=1` | ULX3S 85F |
+| :--- | ---: | ---: | ---: |
+| LUT4 | 17 274 (75%) | 17 456 (76%) | 17 722 (21%) |
+| Flip-flops | 5 959 | 6 150 | 5 533 |
+| Block RAM, 18 Kbit | 43 of 56 | 43 of 56 | 59 of 208 |
+| Clock needed | 25 MHz | 25 MHz | 25 MHz |
+| **Clock reached** | **26.0 MHz** | **26.2 MHz** | **28.6 MHz** |
+| v2.0 for comparison | 16.7 MHz reached, 12.5 MHz needed | not built | not built |
 
-| Metric | Value |
-| :--- | :--- |
-| Logic (LUT4 + ALU) | 16 121 / 23 040 (70%) |
-| Flip-flops | 5 196 / 23 040 |
-| Block RAM | 40 / 56 |
-| LUT4 after packing / ALU / FF | 16 674 (72%) / 2 704 / 5 610 |
-| Placement and routing | `--placer-heap-beta 0.6 --router router2 --router2-alt-weights`; seeds 2 and 3 route with zero conflicts |
-| Timing | SoC clock 12.5 MHz (50 MHz ÷ 4, hard `CLKDIV`): **16.69 MHz achieved, PASS**, no hold violations |
+## 4. Remaining work and roadmap
 
-## 5. Remaining work & roadmap
+In this order:
 
-1. **50 MHz timing closure in the open flow**: pipeline the core's control chain (interrupt
-   → WB redirect → MPU → bus arbitration → stall → fetch request), which today limits the
-   open-source build to ~16.7 MHz.
-2. **Hardware bring-up** on two Tang Primer 25K Docks: serial boot, flash boot, HIL-Link
-   ping-pong, PWM/I²C/GPIO on PMOD J6.
-3. **Hard DSP multipliers** in the open flow (nextpnr already knows the GW5A `MULTALU27X18`
-   sites) to restore 2-cycle multiplies at lower LUT cost.
-4. **F extension** in lockstep once the golden FP model is bit-exact; FPU variant for larger
-   FPGAs.
-5. **Debug transport** (UART debug bridge or JTAG DTM) driving the existing halt/resume and
-   trigger logic, with `manuscript gdbserver` on the host.
-6. **Plasma RTOS** port on the verified trap, MPU and timer behaviour.
-7. Authenticated boot (a hash in hardware plus a signature check in the ROM) on top of the
-   existing CRC and bounds checks.
+1. **Bring-up on real boards.** Two Tang Primer 25K Docks: serial boot, flash boot, debugger, SDRAM,
+   the board-to-board link, then PWM, I²C and GPIO. Until then, everything is a simulation result.
+2. **Plasma** on Nucleus: traps, memory protection and timer are ready for it.
+3. **50 MHz on the Tang Primer 25K.** The core's control path is still the limit, and a faster core probably needs
+   another pipeline stage.
+4. **Hard multipliers in the open-source flow** for the GW5A. This gives 2-cycle multiplies and frees logic.
+5. **FPU on an FPGA**: measure its size and speed. It may only fit on the ULX3S.
+6. **SDRAM on the ULX3S**, which has the chip on the board.
+7. **A C compiler for MS32.** Today programs are written in assembly.
+8. **A source of real random numbers.** `RNG_DATA` is a pseudo-random generator and not good for keys.
+9. For Manuscript: say in the text that `bfexts` clips its field at bit 31, and define floating-point
+   rounding, flags and NaN results exactly in the reference model.

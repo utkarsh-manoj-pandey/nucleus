@@ -1,0 +1,22 @@
+[tasks]
+bmc
+prove
+
+[options]
+bmc: mode bmc
+bmc: depth 20
+prove: mode prove
+prove: depth 4
+
+[engines]
+smtbmc bitwuzla
+
+[script]
+plugin -i slang
+read_slang -DFORMAL --top nucleus_interconnect_formal ms32_isa_pkg.sv nucleus_interconnect.sv nucleus_interconnect_formal.sv
+prep -top nucleus_interconnect_formal
+
+[files]
+rtl/include/ms32_isa_pkg.sv
+rtl/bus/nucleus_interconnect.sv
+formal/nucleus_interconnect_formal.sv

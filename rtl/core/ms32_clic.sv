@@ -15,6 +15,8 @@ module ms32_clic (
   input  logic        psw_ie_i,
   input  logic [3:0]  psw_prio_thresh_i,
 
+  input  logic        flush_i,            // PSW or CSR state is changing this cycle (any WB redirect)
+
   // External SoC peripheral interrupt lines (IRQ2..IRQ31; level-sensitive)
   input  logic [31:2] irq_ext_i,
 
@@ -104,11 +106,28 @@ module ms32_clic (
     end
   end
 
-  assign irq_req_o  = psw_ie_i && best_valid;
-  assign wfi_wake_o = best_valid;
-  assign irq_id_o   = best_id;
+  // The winner is registered, which takes the priority encoder out of the core's control path
+  // at the cost of one cycle of latency. The cycle after a WB redirect still shows a verdict
+  // computed from the old IRQ_EN / IRQ_PRIO / PRIO_THRESH / TIMECMP, so it is ignored.
+  logic       win_valid_q, stale_q;
+  logic [4:0] win_id_q;
+  always_ff @(posedge clk_i or negedge rst_ni) begin
+    if (!rst_ni) begin
+      win_valid_q <= 1'b0;
+      win_id_q    <= 5'd0;
+      stale_q     <= 1'b0;
+    end else begin
+      win_valid_q <= best_valid;
+      win_id_q    <= best_id;
+      stale_q     <= flush_i || csr_we_i;
+    end
+  end
 
-  wire [31:0] irq_ack_val = best_valid ? {27'd0, best_id} : 32'hFFFF_FFFF;
+  assign irq_req_o  = psw_ie_i && win_valid_q && !stale_q;
+  assign wfi_wake_o = win_valid_q && !stale_q;
+  assign irq_id_o   = win_id_q;
+
+  wire [31:0] irq_ack_val = win_valid_q ? {27'd0, win_id_q} : 32'hFFFF_FFFF;
 
   always_comb begin
     csr_hit_o   = 1'b1;

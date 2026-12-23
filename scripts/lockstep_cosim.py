@@ -30,6 +30,9 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import fp_reference  # noqa: E402
+
 DEFAULT_MANUSCRIPT_DIR = Path(__file__).resolve().parents[2] / "manuscript"
 
 # CSRs whose read value legitimately depends on cycle timing, not on the ISA.
@@ -122,10 +125,23 @@ def run_lockstep(
 
         def step(self) -> None:  # type: ignore[override]
             self._suppress_once = bool(self.csrs[self.CSR_PSW] & self.PSW_IE)
+            before = (list(self.fpr), list(self.gpr), self.csrs[self.CSR_FCSR]) if enable_fpu else None
             try:
                 super().step()
             finally:
                 self._suppress_once = False
+            if before and self.commits and self.commits[-1].word >> 26 == 0x32 and not self.commits[-1].trap:
+                self._exact_fp(self.commits[-1], *before)
+
+        def _exact_fp(self, commit, fpr, gpr, fcsr) -> None:
+            """Redo an F instruction with exact IEEE-754 arithmetic (see fp_reference.py)."""
+            rs1, rs2 = commit.word >> 16 & 31, commit.word >> 11 & 31
+            dest, result, flags = fp_reference.execute(commit.mnemonic, fpr[rs1], fpr[rs2], gpr[rs1], fcsr >> 5 & 7)
+            self.csrs[self.CSR_FCSR] = fcsr | flags
+            if dest == "f":
+                self.fpr[commit.word >> 21 & 31] = result
+            elif commit.rd:
+                self.gpr[commit.rd] = commit.rd_val = result
 
     sim = LockstepSim(enable_fpu=enable_fpu, board_id=board_id, record_commits=True)
     data = image_path.read_bytes()

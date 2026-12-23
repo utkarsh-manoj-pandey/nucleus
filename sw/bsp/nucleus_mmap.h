@@ -140,7 +140,7 @@
 #define TIM_SR_OVF               (1u << 0)
 #define TIM_SR_CC(ch)            (1u << (1u + ((ch) & 3u)))
 
-/* ---------------- Hardware CRC-32 & Entropy RNG (0xF000_7000) ---------------- */
+/* ---------------- Hardware CRC-32 & PRNG, not a true RNG (0xF000_7000) ---------------- */
 #define CRC_STATE                NUCLEUS_REG32(NUCLEUS_CRC_TRNG_BASE + 0x00u)
 #define CRC_DATA32               NUCLEUS_REG32(NUCLEUS_CRC_TRNG_BASE + 0x04u)
 #define CRC_DATA8                NUCLEUS_REG32(NUCLEUS_CRC_TRNG_BASE + 0x08u)
@@ -173,11 +173,29 @@
 #define SYSCTRL_CAPABILITY       NUCLEUS_REG32(NUCLEUS_SYSCTRL_BASE + 0x10u)
 #define SYSCTRL_UPTIME_US        NUCLEUS_REG32(NUCLEUS_SYSCTRL_BASE + 0x14u)
 #define SYSCTRL_SCRATCH          NUCLEUS_REG32(NUCLEUS_SYSCTRL_BASE + 0x18u)
+#define SYSCTRL_DEBUG_CTRL       NUCLEUS_REG32(NUCLEUS_SYSCTRL_BASE + 0x1Cu)
+#define SYSCTRL_PERIPH_MAP       NUCLEUS_REG32(NUCLEUS_SYSCTRL_BASE + 0x20u)
 #define NUCLEUS_SIM_EXIT         NUCLEUS_REG32(MS32_SIM_EXIT_ADDR)
 
 #define SYSCTRL_SOFT_RESET_MAGIC 0x52535431u /* "RST1" */
 #define SYSCTRL_RST_POR          0u
 #define SYSCTRL_RST_SOFT         1u
 #define SYSCTRL_RST_WDT          2u
+#define SYSCTRL_RST_DEBUG        3u
+
+/* SYSCTRL_CAPABILITY: bits [5:0] = TCM size in units of 4 KB */
+#define SYSCTRL_CAP_TCM_KB(cap)  (((cap) & 0x3Fu) * 4u)
+#define SYSCTRL_CAP_FPU          (1u << 6)
+#define SYSCTRL_CAP_SDRAM        (1u << 7)
+#define SYSCTRL_CAP_WDT          (1u << 8)
+#define SYSCTRL_CAP_PWM          (1u << 9)
+#define SYSCTRL_CAP_CRC          (1u << 10)
+#define SYSCTRL_CAP_DEBUG        (1u << 11)
+#define SYSCTRL_CAP_ICACHE       (1u << 12)
+
+/* SYSCTRL_DEBUG_CTRL: LOCK closes the debug link until the next power-on reset */
+#define SYSCTRL_DBG_LOCK         (1u << 0)   /* write 1 to set; cannot be cleared by software */
+#define SYSCTRL_DBG_SESSION      (1u << 1)   /* read-only: a debugger is attached */
+#define SYSCTRL_DBG_PRESENT      (1u << 2)   /* read-only: the debug module is built in */
 
 #endif /* NUCLEUS_MMAP_H */

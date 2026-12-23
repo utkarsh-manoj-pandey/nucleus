@@ -69,6 +69,7 @@ def test_all_rtl_modules_exist_and_balance_blocks() -> None:
         "ms32_core",
         "nucleus_boot_rom",
         "nucleus_tcm_ram",
+        "nucleus_icache",
         "nucleus_wb_bridge",
         "nucleus_axi4lite_bridge",
         "nucleus_interconnect",
@@ -83,6 +84,7 @@ def test_all_rtl_modules_exist_and_balance_blocks() -> None:
         "periph_hil_link",
         "periph_sysctrl",
         "periph_sdram_ctrl",
+        "nucleus_debug",
         "nucleus_soc_top",
         "rst_sync",
         "top_tang_primer_25k",
@@ -92,7 +94,8 @@ def test_all_rtl_modules_exist_and_balance_blocks() -> None:
         "tb_dual_board_hil",
         "tb_periph_suite",
         "ms32_formal_top",
-        "nucleus_clic_interconnect_formal",
+        "nucleus_clic_formal",
+        "nucleus_interconnect_formal",
     }
     missing = expected - defined_modules
     assert not missing, f"Missing expected modules: {sorted(missing)}"

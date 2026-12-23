@@ -71,14 +71,19 @@ module nucleus_tcm_ram #(
     wire        en    = b_hit || a_hit;
     wire        we    = b_hit && b_we_i;
 
-    // Classic single-port template (read-before-write): maps 1:1 onto Gowin SP blocks
+    // Single-port, no-change template: the output is not updated by a write (nothing reads it
+    // then), which block RAMs support natively. Asking for the old value instead makes the
+    // tools build bypass registers and muxes around every block.
     always_ff @(posedge clk_i) begin
       if (en) begin
-        if (we && b_be_i[0]) mem[addr][7:0]   <= b_wdata_i[7:0];
-        if (we && b_be_i[1]) mem[addr][15:8]  <= b_wdata_i[15:8];
-        if (we && b_be_i[2]) mem[addr][23:16] <= b_wdata_i[23:16];
-        if (we && b_be_i[3]) mem[addr][31:24] <= b_wdata_i[31:24];
-        bank_rdata[k] <= mem[addr];
+        if (we) begin
+          if (b_be_i[0]) mem[addr][7:0]   <= b_wdata_i[7:0];
+          if (b_be_i[1]) mem[addr][15:8]  <= b_wdata_i[15:8];
+          if (b_be_i[2]) mem[addr][23:16] <= b_wdata_i[23:16];
+          if (b_be_i[3]) mem[addr][31:24] <= b_wdata_i[31:24];
+        end else begin
+          bank_rdata[k] <= mem[addr];
+        end
       end
     end
   end

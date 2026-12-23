@@ -1,6 +1,6 @@
 ; =============================================================================
 ; Nucleus 32-bit CPU SoC - Industrial Startup Code (crt0.s)
-; Compatible with bare-metal firmware & Plasma RTOS (/home/utkarsh/plasma)
+; Compatible with bare-metal firmware & Plasma RTOS
 ; Configures Stack, KSP, .bss zeroing, CLIC Mode-1 VTBASE, & calls main(hart_id)
 ; =============================================================================
 

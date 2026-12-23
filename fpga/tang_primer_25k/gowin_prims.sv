@@ -11,3 +11,22 @@ module CLKDIV #(
   output logic CLKOUT
 );
 endmodule
+
+(* blackbox *)
+module DFF (
+  input  logic CLK,
+  input  logic D,
+  output logic Q
+);
+endmodule
+
+(* blackbox *)
+module ODDR (
+  input  logic D0,
+  input  logic D1,
+  input  logic TX,
+  input  logic CLK,
+  output logic Q0,
+  output logic Q1
+);
+endmodule

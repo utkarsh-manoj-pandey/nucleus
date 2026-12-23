@@ -18,6 +18,7 @@ module nucleus_axi4lite_bridge (
   input  logic        we_i,
   input  logic [3:0]  be_i,
   input  logic [31:0] wdata_i,
+  input  logic        abort_i,       // the interconnect gave up on the pending transfer
   output logic        rsp_valid_o,
   output logic [31:0] rsp_rdata_o,
   output logic        rsp_err_o,
@@ -60,6 +61,10 @@ module nucleus_axi4lite_bridge (
   logic [31:0] addr_q, wdata_q;
   logic [3:0]  be_q;
   logic        aw_done_q, w_done_q;
+  // AXI does not allow a master to withdraw a transfer. After an abort the bridge stays busy
+  // (req_ready_o = 0, so the interconnect fails new accesses at once) until the slave finally
+  // answers, and that late response is dropped.
+  logic        aborted_q;
 
   assign req_ready_o = (state_q == AXI_IDLE);
 
@@ -71,12 +76,15 @@ module nucleus_axi4lite_bridge (
       be_q        <= 4'd0;
       aw_done_q   <= 1'b0;
       w_done_q    <= 1'b0;
+      aborted_q   <= 1'b0;
       rsp_valid_o <= 1'b0;
       rsp_rdata_o <= 32'd0;
       rsp_err_o   <= 1'b0;
     end else begin
       rsp_valid_o <= 1'b0;
       rsp_err_o   <= 1'b0;
+      if (state_q == AXI_IDLE) aborted_q <= 1'b0;
+      else if (abort_i)        aborted_q <= 1'b1;
 
       case (state_q)
         AXI_IDLE: begin
@@ -102,7 +110,7 @@ module nucleus_axi4lite_bridge (
         AXI_WR_RSP: begin
           if (m_axi_bvalid_i) begin
             state_q     <= AXI_IDLE;
-            rsp_valid_o <= 1'b1;
+            rsp_valid_o <= !(aborted_q || abort_i);
             rsp_err_o   <= (m_axi_bresp_i != 2'b00);
           end
         end
@@ -116,7 +124,7 @@ module nucleus_axi4lite_bridge (
         AXI_RD_RSP: begin
           if (m_axi_rvalid_i) begin
             state_q     <= AXI_IDLE;
-            rsp_valid_o <= 1'b1;
+            rsp_valid_o <= !(aborted_q || abort_i);
             rsp_rdata_o <= m_axi_rdata_i;
             rsp_err_o   <= (m_axi_rresp_i != 2'b00);
           end

@@ -19,6 +19,7 @@ add_file rtl/core/ms32_triggers.sv
 add_file rtl/core/ms32_core.sv
 add_file rtl/mem/nucleus_boot_rom.sv
 add_file rtl/mem/nucleus_tcm_ram.sv
+add_file rtl/mem/nucleus_icache.sv
 add_file rtl/bus/nucleus_wb_bridge.sv
 add_file rtl/bus/nucleus_axi4lite_bridge.sv
 add_file rtl/bus/nucleus_interconnect.sv
@@ -33,6 +34,7 @@ add_file rtl/periph/periph_crc_trng.sv
 add_file rtl/periph/periph_hil_link.sv
 add_file rtl/periph/periph_sysctrl.sv
 add_file rtl/periph/periph_sdram_ctrl.sv
+add_file rtl/debug/nucleus_debug.sv
 add_file rtl/soc/nucleus_soc_top.sv
 add_file fpga/common/rst_sync.sv
 add_file fpga/tang_primer_25k/top_tang_primer_25k.sv

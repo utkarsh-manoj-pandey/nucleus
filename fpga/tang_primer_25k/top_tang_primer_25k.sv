@@ -22,9 +22,9 @@
 `define TOP_TANG_PRIMER_25K_SV
 
 module top_tang_primer_25k #(
-  parameter int unsigned SYS_CLK_DIV   = 4,            // 1, 2 or 4: SoC clock = 50 MHz / SYS_CLK_DIV
+  parameter int unsigned SYS_CLK_DIV   = 2,            // 1, 2 or 4: SoC clock = 50 MHz / SYS_CLK_DIV
   parameter int unsigned CLK_FREQ_HZ   = 50_000_000 / SYS_CLK_DIV,
-  parameter int          TCM_KB        = 64,   // 64 KB leaves 16 of 56 BSRAMs free; 96 also fits
+  parameter int          TCM_KB        = 64,   // 64 KB uses 43 of the 56 BSRAMs with ROM and I-cache
   parameter bit          ENABLE_FPU    = 1'b0,
   parameter bit          ENABLE_SDRAM  = 1'b0,
   parameter string       BOOT_HEX_FILE = "build/fw/bootrom.word.hex"
@@ -62,7 +62,7 @@ module top_tang_primer_25k #(
   output logic        pwm0_o,
   input  logic        board_id_strap_i,  // open = board #0, jumper to 3V3 = board #1
 
-  // J3: optional Sipeed SDR SDRAM module (CKE and DQM are tied on the module)
+  // J3: optional Sipeed SDR SDRAM module, 32 MB (CKE is tied high on the module)
   output logic        sdram_clk_o,
   output logic        sdram_cs_no,
   output logic        sdram_ras_no,
@@ -70,12 +70,12 @@ module top_tang_primer_25k #(
   output logic        sdram_we_no,
   output logic [1:0]  sdram_ba_o,
   output logic [12:0] sdram_addr_o,
+  output logic [1:0]  sdram_dqm_o,
   inout  wire  [15:0] sdram_dq_io
 );
 
-  // SoC clock. The open-source GW5A flow currently closes timing at ~17 MHz (the core's
-  // control path is one long combinational chain; see docs/FPGA_BRINGUP_AND_HIL_GUIDE.md),
-  // so the board build divides the 50 MHz crystal by 4 -> 12.5 MHz with a hard CLKDIV.
+  // SoC clock: the 50 MHz crystal divided by SYS_CLK_DIV (2 -> 25 MHz, 4 -> 12.5 MHz) with a
+  // hard CLKDIV. Measured timing is in docs/FPGA_BRINGUP_AND_HIL_GUIDE.md.
   logic sys_clk, rst_sync_n;
   generate
     if (SYS_CLK_DIV == 1) begin : g_div1
@@ -92,7 +92,7 @@ module top_tang_primer_25k #(
     end
   endgenerate
 
-  // Power-on reset stretcher: holds reset for 2^16 cycles (1.3 ms) after configuration
+  // Power-on reset stretcher: holds reset for 2^16 cycles (2.6 ms) after configuration
   // so the SPI flash and BL616 UART bridge are ready before the boot ROM talks to them.
   logic [16:0] por_cnt_q = 17'd0;
   always_ff @(posedge sys_clk) begin
@@ -109,9 +109,14 @@ module top_tang_primer_25k #(
   // 2-FF synchronizers for asynchronous inputs that are not already synchronized in RTL
   logic [1:0] btn_s2_sync_q, strap_sync_q;
   always_ff @(posedge sys_clk) begin
-    btn_s2_sync_q <= {btn_s2_sync_q[0], ~btn_s2_ni};
     strap_sync_q  <= {strap_sync_q[0], board_id_strap_i};
   end
+  // These two sit next to the chip's GSR cell on purpose. That cell takes the reset wire
+  // LSR0 of tile X89Y28, but nextpnr does not know it and may place flip-flops with another
+  // reset there; routing then stops with "attempting to reserve sink input path wire
+  // 'X89Y28/LSR0'". Flip-flops without a reset are safe there. The Gowin IDE ignores BEL.
+  (* BEL = "X89Y28/DFF0" *) DFF u_btn_s2_sync0 (.CLK(sys_clk), .D(~btn_s2_ni),       .Q(btn_s2_sync_q[0]));
+  (* BEL = "X89Y28/DFF1" *) DFF u_btn_s2_sync1 (.CLK(sys_clk), .D(btn_s2_sync_q[0]), .Q(btn_s2_sync_q[1]));
 
   logic [24:0] hb_cnt_q;
   always_ff @(posedge sys_clk or negedge rst_sync_n) begin
@@ -124,17 +129,26 @@ module top_tang_primer_25k #(
   logic        i2c_scl_o, i2c_scl_oen, i2c_sda_o, i2c_sda_oen;
   logic [15:0] sdram_dq_o;
   logic        sdram_dq_oe, sdram_cke_unused;
-  logic [1:0]  sdram_dqm_unused;
   logic [3:0]  soc_pwm;
   logic        soc_halted, dbg_halted, wdt_reset_req;
 
-  assign led_ready_no  = ~(hb_cnt_q[22] & ~soc_halted);   // ~1.5 Hz blink at 12.5 MHz while running
+  assign led_ready_no  = ~(hb_cnt_q[23] & ~soc_halted);   // ~1.5 Hz blink at 25 MHz while running
   assign led_done_no   = ~(soc_halted | dbg_halted);
   assign flash_cs_no   = spi_cs_n[0];
   assign flash_wp_no   = 1'b1;
   assign flash_hold_no = 1'b1;
   assign pwm0_o        = soc_pwm[0];
-  assign sdram_clk_o   = ENABLE_SDRAM ? ~sys_clk : 1'b0;
+
+  // The SDRAM's clock is the inverted SoC clock. It has to leave through an output DDR cell:
+  // CLKDIV reaches only the clock network, so a plain "~sys_clk" can never be routed.
+  // D0 is driven while the clock is high, D1 while it is low.
+  generate
+    if (ENABLE_SDRAM) begin : g_sdram_clk
+      ODDR u_oddr (.CLK (sys_clk), .D0 (1'b0), .D1 (1'b1), .TX (1'b0), .Q0 (sdram_clk_o), .Q1 ());
+    end else begin : g_no_sdram_clk
+      assign sdram_clk_o = 1'b0;
+    end
+  endgenerate
 
   assign gpio_in[0]    = btn_s2_sync_q[1];
   assign gpio_in[4:1]  = pmod_gpio_io;               // synchronized inside periph_gpio
@@ -214,7 +228,7 @@ module top_tang_primer_25k #(
     .sdram_we_no       (sdram_we_no),
     .sdram_ba_o        (sdram_ba_o),
     .sdram_addr_o      (sdram_addr_o),
-    .sdram_dqm_o       (sdram_dqm_unused),
+    .sdram_dqm_o       (sdram_dqm_o),
     .sdram_dq_i        (sdram_dq_io),
     .sdram_dq_o        (sdram_dq_o),
     .sdram_dq_oe_o     (sdram_dq_oe),

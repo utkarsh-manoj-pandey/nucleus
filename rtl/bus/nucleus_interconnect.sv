@@ -2,11 +2,17 @@
 // Nucleus 32-bit CPU SoC - Crossbar Interconnect & Timeout Watchdog
 // Arbitrates IF (Instruction), MEM (Data), and DMA0 across:
 //   0x0000_0000: BOOT_ROM (16 KB)
-//   0x1000_0000: ITCM/DTCM True Dual-Port B-SRAM (64/96 KB)
+//   0x1000_0000: TCM, banked single-port block RAM (64/96 KB)
 //   0x2000_0000: EXT_SDRAM (on-chip SDRAM controller or external bus)
 //   0x3000_0000: XIP_FLASH (8 MB SPI NOR XIP or external bus)
 //   0xE000_0000: External FPGA Accelerator / Peripheral Window (WB / AXI4-Lite)
-//   0xF000_0000: Integrated SoC MMIO (UART0, GPIO, SPI0, I2C0, DMA0, HIL, SYSCTRL)
+//   0xF000_0000: Integrated SoC MMIO, one 4 KB page per peripheral (see MMIO_PRESENT)
+//
+// Liveness: no bus access can hang the CPU. Every slow access (SDRAM, XIP, expansion
+// bus) made by the instruction port, the data port or the DMA engine is bounded by
+// BUS_TIMEOUT_CYCLES. On a timeout the expansion bridge is told to abandon the
+// transfer (ext_abort_o); while a bridge is still stuck, further accesses to it fail
+// immediately instead of waiting for a grant that would never come.
 // License: Solderpad Hardware License v2.1 (SPDX: Apache-2.0 WITH SHL-2.1)
 // =============================================================================
 
@@ -17,7 +23,8 @@ module nucleus_interconnect #(
   parameter int          TCM_KB             = 96,
   parameter int unsigned BUS_TIMEOUT_CYCLES = 65535,
   parameter bit          ENABLE_SDRAM       = 1'b0,
-  parameter bit          EXT_XIP_OVERRIDE   = 1'b0
+  parameter bit          EXT_XIP_OVERRIDE   = 1'b0,
+  parameter logic [15:0] MMIO_PRESENT       = 16'h81FF  // bit n: page 0xF000_n000 is on-chip
 ) (
   input  logic        clk_i,
   input  logic        rst_ni,
@@ -37,6 +44,7 @@ module nucleus_interconnect #(
   input  logic [3:0]  dmem_be_i,
   input  logic [31:0] dmem_wdata_i,
   input  logic        dmem_lock_i,
+  input  logic        dmem_kill_i,      // the granted request must have no effect (faulted/flushed)
   output logic        dmem_gnt_o,
   output logic        dmem_rvalid_o,
   output logic [31:0] dmem_rdata_o,
@@ -97,32 +105,14 @@ module nucleus_interconnect #(
   input  logic [31:0] xip_rdata_i,
   input  logic        xip_err_i,
 
-  // Peripheral MMIO Decode Strobes (0xF000_xxxx)
-  output logic        uart_req_o,
-  output logic        gpio_req_o,
-  output logic        spi_req_o,
-  output logic        i2c_req_o,
-  output logic        dma_mmio_req_o,
-  output logic        wdt_req_o,
-  output logic        pwm_req_o,
-  output logic        crc_req_o,
-  output logic        hil_req_o,
-  output logic        sysctrl_req_o,
-  output logic        sysctrl_sim_exit_o,
-  output logic        mmio_we_o,
-  output logic [7:0]  mmio_off_o,
-  output logic [31:0] mmio_wdata_o,
-
-  input  logic        uart_rvalid_i,     input logic [31:0] uart_rdata_i,
-  input  logic        gpio_rvalid_i,     input logic [31:0] gpio_rdata_i,
-  input  logic        spi_rvalid_i,      input logic [31:0] spi_rdata_i,
-  input  logic        i2c_rvalid_i,      input logic [31:0] i2c_rdata_i,
-  input  logic        dma_mmio_rvalid_i, input logic [31:0] dma_mmio_rdata_i,
-  input  logic        wdt_rvalid_i,      input logic [31:0] wdt_rdata_i,
-  input  logic        pwm_rvalid_i,      input logic [31:0] pwm_rdata_i,
-  input  logic        crc_rvalid_i,      input logic [31:0] crc_rdata_i,
-  input  logic        hil_rvalid_i,      input logic [31:0] hil_rdata_i,
-  input  logic        sysctrl_rvalid_i,  input logic [31:0] sysctrl_rdata_i,
+  // Peripheral MMIO pages (index n = 0xF000_n000)
+  output logic [15:0]       mmio_req_o,
+  output logic              sim_exit_o,        // access is to SIM_EXIT (0xF000_0FFC), on page 15's strobe
+  output logic              mmio_we_o,
+  output logic [7:0]        mmio_off_o,
+  output logic [31:0]       mmio_wdata_o,
+  input  logic [15:0]       mmio_rvalid_i,
+  input  logic [15:0][31:0] mmio_rdata_i,
 
   // External FPGA Expansion Bus (Wishbone B4 / AXI4-Lite downstream bridge)
   output logic        ext_req_valid_o,
@@ -132,6 +122,7 @@ module nucleus_interconnect #(
   output logic [3:0]  ext_be_o,
   output logic [31:0] ext_wdata_o,
   output logic        ext_lock_o,
+  output logic        ext_abort_o,      // pulse: the pending expansion-bus transfer timed out
   input  logic        ext_rsp_valid_i,
   input  logic [31:0] ext_rsp_rdata_i,
   input  logic        ext_rsp_err_i
@@ -195,6 +186,8 @@ module nucleus_interconnect #(
   logic         slow_owner_is_if_q;
   logic [15:0]  timeout_cnt_q;
   logic         err_rsp_q;
+  logic         err_is_timeout_q;   // the pending error response reports a dead bus
+  logic         ext_dead_q;         // expansion bus timed out and its bridge has not recovered
 
   // Selected data request (DMEM priority over DMA; dmem_lock_i freezes DMA during AMO)
   wire        data_bus_idle = (data_owner_q == M_NONE);
@@ -209,10 +202,11 @@ module nucleus_interconnect #(
 
   // Decode data target
   bus_tgt_t data_tgt_dec;
+  logic     data_ext_dead;
   always_comb begin
     data_tgt_dec = TGT_ERR;
     if (is_rom_addr(data_addr)) begin
-      data_tgt_dec = data_we ? TGT_ERR : TGT_ROM;
+      data_tgt_dec = bus_tgt_t'(data_we ? TGT_ERR : TGT_ROM);
     end else if (is_tcm_addr(data_addr)) begin
       data_tgt_dec = TGT_TCM;
     end else if (is_sdram_addr(data_addr)) begin
@@ -222,22 +216,12 @@ module nucleus_interconnect #(
     end else if ((data_addr >= 32'hE000_0000) && (data_addr < 32'hF000_0000)) begin
       data_tgt_dec = TGT_EXT;
     end else if (data_addr >= 32'hF000_0000) begin
-      if (data_addr == SIM_EXIT_ADDR ||
-          (data_addr[31:12] == 20'hF0000) ||
-          (data_addr[31:12] == 20'hF0001) ||
-          (data_addr[31:12] == 20'hF0002) ||
-          (data_addr[31:12] == 20'hF0003) ||
-          (data_addr[31:12] == 20'hF0004) ||
-          (data_addr[31:12] == 20'hF0005) ||
-          (data_addr[31:12] == 20'hF0006) ||
-          (data_addr[31:12] == 20'hF0007) ||
-          (data_addr[31:12] == 20'hF0008) ||
-          (data_addr[31:12] == 20'hF000F)) begin
-        data_tgt_dec = TGT_MMIO;
-      end else begin
-        data_tgt_dec = TGT_EXT; // User-defined FPGA peripherals on 0xF001_xxxx+
-      end
+      // On-chip peripheral page, or a user-defined one on the expansion bus
+      data_tgt_dec = bus_tgt_t'(((data_addr[31:16] == 16'hF000) && MMIO_PRESENT[data_addr[15:12]]) ? TGT_MMIO : TGT_EXT);
     end
+    // The expansion bus is known dead: fail now instead of waiting for a grant
+    data_ext_dead = (data_tgt_dec == TGT_EXT) && ext_dead_q && !ext_req_ready_i;
+    if (data_ext_dead) data_tgt_dec = TGT_ERR;
   end
 
   // Data/DMA grants
@@ -250,6 +234,10 @@ module nucleus_interconnect #(
                          !((data_tgt_dec == TGT_XIP)   && !xip_gnt_i) &&
                          !((data_tgt_dec == TGT_EXT)   && !ext_req_ready_i);
 
+  // The grant deliberately does not depend on dmem_kill_i: the core computes the kill late
+  // (MPU, triggers, flush), so only the strobes below pay for it, not the stall network.
+  wire data_fire = data_can_start && !(sel_dmem && dmem_kill_i);
+
   assign dmem_gnt_o = sel_dmem && data_can_start;
   assign dma_gnt_o  = sel_dma  && data_can_start;
 
@@ -258,7 +246,9 @@ module nucleus_interconnect #(
 
   wire if_is_rom  = is_rom_addr(imem_addr_i);
   wire if_is_tcm  = is_tcm_addr(imem_addr_i);
-  wire if_is_slow = is_sdram_addr(imem_addr_i) || is_xip_addr(imem_addr_i);
+  wire if_is_ext  = (is_sdram_addr(imem_addr_i) && !ENABLE_SDRAM) || (is_xip_addr(imem_addr_i) && EXT_XIP_OVERRIDE);
+  wire if_is_slow = (is_sdram_addr(imem_addr_i) || is_xip_addr(imem_addr_i)) &&
+                    !(if_is_ext && ext_dead_q && !ext_req_ready_i);   // dead bus: error response
 
   wire if_slow_ready = is_sdram_addr(imem_addr_i) ? (ENABLE_SDRAM ? sdram_gnt_i : ext_req_ready_i) :
                        (EXT_XIP_OVERRIDE ? ext_req_ready_i : xip_gnt_i);
@@ -278,35 +268,30 @@ module nucleus_interconnect #(
   assign imem_gnt_o = if_can_gnt;
 
   // Drive ROM & TCM ports
-  assign rom_req_o    = data_wants_rom || (if_can_gnt && if_is_rom);
+  assign rom_req_o    = (data_fire && (data_tgt_dec == TGT_ROM)) || (if_can_gnt && if_is_rom);
   assign rom_addr_o   = data_wants_rom ? data_addr : imem_addr_i;
 
   assign tcm_a_req_o  = if_can_gnt && if_is_tcm;
   assign tcm_a_addr_o = imem_addr_i;
 
-  assign tcm_b_req_o   = data_can_start && (data_tgt_dec == TGT_TCM);
+  assign tcm_b_req_o   = data_fire && (data_tgt_dec == TGT_TCM);
   assign tcm_b_we_o    = data_we;
   assign tcm_b_be_o    = data_be;
   assign tcm_b_addr_o  = data_addr;
   assign tcm_b_wdata_o = data_wdata;
 
   // DMA write snoop to core LR/SC monitor
-  assign snoop_wr_valid_o = sel_dma && data_can_start && data_we;
+  assign snoop_wr_valid_o = sel_dma && data_fire && data_we;
   assign snoop_wr_addr_o  = dma_addr_i;
 
-  // Drive MMIO Peripheral Strobes
-  wire mmio_fire = data_can_start && (data_tgt_dec == TGT_MMIO);
-  assign uart_req_o         = mmio_fire && (data_addr[31:12] == 20'hF0000) && (data_addr != SIM_EXIT_ADDR);
-  assign gpio_req_o         = mmio_fire && (data_addr[31:12] == 20'hF0001);
-  assign spi_req_o          = mmio_fire && (data_addr[31:12] == 20'hF0002);
-  assign i2c_req_o          = mmio_fire && (data_addr[31:12] == 20'hF0003);
-  assign dma_mmio_req_o     = mmio_fire && (data_addr[31:12] == 20'hF0004);
-  assign wdt_req_o          = mmio_fire && (data_addr[31:12] == 20'hF0005);
-  assign pwm_req_o          = mmio_fire && (data_addr[31:12] == 20'hF0006);
-  assign crc_req_o          = mmio_fire && (data_addr[31:12] == 20'hF0007);
-  assign hil_req_o          = mmio_fire && (data_addr[31:12] == 20'hF0008);
-  assign sysctrl_sim_exit_o = mmio_fire && (data_addr == SIM_EXIT_ADDR);
-  assign sysctrl_req_o      = mmio_fire && ((data_addr[31:12] == 20'hF000F) || (data_addr == SIM_EXIT_ADDR));
+  // Drive MMIO Peripheral Strobes (SIM_EXIT lives in the UART page but belongs to SYSCTRL)
+  wire mmio_fire   = data_fire && (data_tgt_dec == TGT_MMIO);
+  wire is_sim_exit = (data_addr == SIM_EXIT_ADDR);
+  always_comb begin
+    mmio_req_o = 16'd0;
+    mmio_req_o[is_sim_exit ? 4'd15 : data_addr[15:12]] = mmio_fire;
+  end
+  assign sim_exit_o         = is_sim_exit;
   assign mmio_we_o          = data_we;
   assign mmio_off_o         = data_addr[7:0];
   assign mmio_wdata_o       = data_wdata;
@@ -314,17 +299,17 @@ module nucleus_interconnect #(
   // Shared Slow Targets (SDRAM, XIP, EXT) muxed between IF and Data/DMA
   wire if_starts_slow = if_can_gnt && if_is_slow;
 
-  assign sdram_req_o   = (data_can_start && (data_tgt_dec == TGT_SDRAM)) || (if_starts_slow && is_sdram_addr(imem_addr_i) && ENABLE_SDRAM);
+  assign sdram_req_o   = (data_fire && (data_tgt_dec == TGT_SDRAM)) || (if_starts_slow && is_sdram_addr(imem_addr_i) && ENABLE_SDRAM);
   assign sdram_we_o    = (data_can_start && (data_tgt_dec == TGT_SDRAM)) ? data_we    : 1'b0;
   assign sdram_be_o    = (data_can_start && (data_tgt_dec == TGT_SDRAM)) ? data_be    : 4'b1111;
   assign sdram_addr_o  = (data_can_start && (data_tgt_dec == TGT_SDRAM)) ? data_addr[25:0] : imem_addr_i[25:0];
   assign sdram_wdata_o = data_wdata;
 
-  assign xip_req_o     = (data_can_start && (data_tgt_dec == TGT_XIP)) || (if_starts_slow && is_xip_addr(imem_addr_i) && !EXT_XIP_OVERRIDE);
+  assign xip_req_o     = (data_fire && (data_tgt_dec == TGT_XIP)) || (if_starts_slow && is_xip_addr(imem_addr_i) && !EXT_XIP_OVERRIDE);
   assign xip_we_o      = (data_can_start && (data_tgt_dec == TGT_XIP)) ? data_we : 1'b0;
   assign xip_addr_o    = (data_can_start && (data_tgt_dec == TGT_XIP)) ? data_addr[23:0] : imem_addr_i[23:0];
 
-  assign ext_req_valid_o = (data_can_start && (data_tgt_dec == TGT_EXT)) ||
+  assign ext_req_valid_o = (data_fire && (data_tgt_dec == TGT_EXT)) ||
                            (if_starts_slow && ((is_sdram_addr(imem_addr_i) && !ENABLE_SDRAM) || (is_xip_addr(imem_addr_i) && EXT_XIP_OVERRIDE)));
   assign ext_addr_o      = (data_can_start && (data_tgt_dec == TGT_EXT)) ? data_addr  : imem_addr_i;
   assign ext_we_o        = (data_can_start && (data_tgt_dec == TGT_EXT)) ? data_we    : 1'b0;
@@ -335,30 +320,32 @@ module nucleus_interconnect #(
   // ===========================================================================
   // Response Multiplexing & Bus Timeout Watchdog
   // ===========================================================================
-  wire any_mmio_rvalid = uart_rvalid_i | gpio_rvalid_i | spi_rvalid_i | i2c_rvalid_i |
-                         dma_mmio_rvalid_i | wdt_rvalid_i | pwm_rvalid_i | crc_rvalid_i |
-                         hil_rvalid_i | sysctrl_rvalid_i;
+  wire any_mmio_rvalid = |mmio_rvalid_i;
+  logic [31:0] mmio_rdata_mux;
+  always_comb begin
+    mmio_rdata_mux = 32'd0;
+    for (int p = 0; p < 16; p++) mmio_rdata_mux |= mmio_rdata_i[p] & {32{mmio_rvalid_i[p]}};
+  end
 
-  wire [31:0] mmio_rdata_mux =
-    uart_rvalid_i     ? uart_rdata_i     :
-    gpio_rvalid_i     ? gpio_rdata_i     :
-    spi_rvalid_i      ? spi_rdata_i      :
-    i2c_rvalid_i      ? i2c_rdata_i      :
-    dma_mmio_rvalid_i ? dma_mmio_rdata_i :
-    wdt_rvalid_i      ? wdt_rdata_i      :
-    pwm_rvalid_i      ? pwm_rdata_i      :
-    crc_rvalid_i      ? crc_rdata_i      :
-    hil_rvalid_i      ? hil_rdata_i      :
-    sysctrl_rvalid_i  ? sysctrl_rdata_i  : 32'd0;
+  // A slow response is accepted only from the target the current owner is waiting for, so a
+  // response that arrives after its access timed out can never complete a later access.
+  typedef enum logic [1:0] { SLOW_SDRAM = 2'd0, SLOW_XIP = 2'd1, SLOW_EXT = 2'd2 } slow_tgt_t;
+  slow_tgt_t slow_tgt_q;
 
-  wire slow_rsp_valid = sdram_rvalid_i | xip_rvalid_i | ext_rsp_valid_i;
-  wire [31:0] slow_rsp_rdata = sdram_rvalid_i ? sdram_rdata_i :
-                               xip_rvalid_i   ? xip_rdata_i   : ext_rsp_rdata_i;
-  wire slow_rsp_err   = (xip_rvalid_i && xip_err_i) || (ext_rsp_valid_i && ext_rsp_err_i);
+  logic        slow_rsp_valid, slow_rsp_err;
+  logic [31:0] slow_rsp_rdata;
+  always_comb begin
+    case (slow_tgt_q)
+      SLOW_SDRAM: begin slow_rsp_valid = sdram_rvalid_i;  slow_rsp_rdata = sdram_rdata_i;   slow_rsp_err = 1'b0;          end
+      SLOW_XIP:   begin slow_rsp_valid = xip_rvalid_i;    slow_rsp_rdata = xip_rdata_i;     slow_rsp_err = xip_err_i;     end
+      default:    begin slow_rsp_valid = ext_rsp_valid_i; slow_rsp_rdata = ext_rsp_rdata_i; slow_rsp_err = ext_rsp_err_i; end
+    endcase
+  end
 
-  wire timeout_expired = (data_owner_q != M_NONE) &&
-                         (data_tgt_q == TGT_SDRAM || data_tgt_q == TGT_XIP || data_tgt_q == TGT_EXT) &&
-                         (timeout_cnt_q == 16'd0);
+  // One slow access is in flight at a time (instruction port or data/DMA), so one counter
+  wire slow_active     = if_slow_active_q || slow_busy_by_data;
+  wire timeout_expired = slow_active && (timeout_cnt_q == 16'd0) && !slow_rsp_valid;
+  assign ext_abort_o   = timeout_expired && (slow_tgt_q == SLOW_EXT);
 
   logic        data_rsp_valid, data_rsp_err, data_rsp_timeout;
   logic [31:0] data_rsp_rdata;
@@ -384,7 +371,7 @@ module nucleus_interconnect #(
           data_rsp_rdata = mmio_rdata_mux;
         end
         TGT_SDRAM, TGT_XIP, TGT_EXT: begin
-          if (slow_rsp_valid && !slow_owner_is_if_q) begin
+          if (slow_rsp_valid) begin
             data_rsp_valid = 1'b1;
             data_rsp_rdata = slow_rsp_rdata;
             data_rsp_err   = slow_rsp_err;
@@ -395,8 +382,9 @@ module nucleus_interconnect #(
           end
         end
         TGT_ERR: begin
-          data_rsp_valid = err_rsp_q;
-          data_rsp_err   = err_rsp_q;
+          data_rsp_valid   = err_rsp_q;
+          data_rsp_err     = err_rsp_q;
+          data_rsp_timeout = err_rsp_q && err_is_timeout_q;
         end
         default: ;
       endcase
@@ -432,6 +420,9 @@ module nucleus_interconnect #(
         imem_rvalid_o = 1'b1;
         imem_rdata_o  = slow_rsp_rdata;
         imem_err_o    = slow_rsp_err;
+      end else if (timeout_expired && slow_owner_is_if_q) begin
+        imem_rvalid_o = 1'b1;
+        imem_err_o    = 1'b1;
       end
     end
   end
@@ -447,8 +438,20 @@ module nucleus_interconnect #(
       slow_owner_is_if_q <= 1'b0;
       timeout_cnt_q      <= 16'(BUS_TIMEOUT_CYCLES);
       err_rsp_q          <= 1'b0;
+      err_is_timeout_q   <= 1'b0;
+      ext_dead_q         <= 1'b0;
+      slow_tgt_q         <= SLOW_SDRAM;
     end else begin
       err_rsp_q <= 1'b0;
+
+      // Bounded wait for whichever slow access is in flight
+      if (if_starts_slow || (data_fire && data_needs_slow)) begin
+        timeout_cnt_q <= 16'(BUS_TIMEOUT_CYCLES);
+      end else if (timeout_cnt_q != 16'd0) begin
+        timeout_cnt_q <= timeout_cnt_q - 16'd1;
+      end
+      if (ext_abort_o)          ext_dead_q <= 1'b1;
+      else if (ext_req_ready_i) ext_dead_q <= 1'b0;
 
       // IF state tracking
       if (if_can_gnt) begin
@@ -465,6 +468,8 @@ module nucleus_interconnect #(
           if_err_pend_q      <= 1'b0;
           if_slow_active_q   <= 1'b1;
           slow_owner_is_if_q <= 1'b1;
+          slow_tgt_q         <= slow_tgt_t'(is_sdram_addr(imem_addr_i) ? (ENABLE_SDRAM     ? SLOW_SDRAM : SLOW_EXT)
+                                                           : (EXT_XIP_OVERRIDE ? SLOW_EXT   : SLOW_XIP));
         end else begin
           if_pending_q     <= IF_SRC_SLOW;
           if_err_pend_q    <= 1'b1;
@@ -477,23 +482,21 @@ module nucleus_interconnect #(
       end
 
       // Data / DMA tracking
-      if (data_can_start) begin
-        data_owner_q <= sel_dmem ? M_DMEM : M_DMA;
+      if (data_fire) begin
+        data_owner_q <= data_master_t'(sel_dmem ? M_DMEM : M_DMA);
         data_tgt_q   <= data_tgt_dec;
         if (data_needs_slow) begin
           slow_owner_is_if_q <= 1'b0;
+          slow_tgt_q         <= slow_tgt_t'((data_tgt_dec == TGT_SDRAM) ? SLOW_SDRAM :
+                                (data_tgt_dec == TGT_XIP)   ? SLOW_XIP   : SLOW_EXT);
         end
         if (data_tgt_dec == TGT_ERR) begin
-          err_rsp_q <= 1'b1;
+          err_rsp_q        <= 1'b1;
+          err_is_timeout_q <= data_ext_dead;
         end
-        timeout_cnt_q <= 16'(BUS_TIMEOUT_CYCLES);
       end else if (data_rsp_valid) begin
         data_owner_q <= M_NONE;
         data_tgt_q   <= TGT_NONE;
-      end else if (data_owner_q != M_NONE) begin
-        if (timeout_cnt_q != 16'd0) begin
-          timeout_cnt_q <= timeout_cnt_q - 16'd1;
-        end
       end
     end
   end

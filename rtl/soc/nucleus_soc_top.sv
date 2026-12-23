@@ -13,6 +13,7 @@
 //   - CRC32_TRNG (0xF000_7000)
 //   - Dual-Board Tang Primer 25K PMOD HIL_LINK (0xF000_8000, IRQ7)
 //   - SYSCTRL + SIM_EXIT (0xF000_F000 / 0xF000_0FFC)
+//   - Debug module on the UART0 pins (halt, step, registers, memory; lockable)
 //   - Optional 16-bit SDR SDRAM Controller (0x2000_0000)
 //   - External Expansion Port (Wishbone B4 or AMBA AXI4-Lite)
 // License: Solderpad Hardware License v2.1 (SPDX: Apache-2.0 WITH SHL-2.1)
@@ -32,6 +33,8 @@ module nucleus_soc_top #(
   parameter bit          EXT_XIP_OVERRIDE = 1'b0, // 1=Route 0x3000_0000 to ext bus (sim)
   parameter bit          SIM_FAST_UART    = 1'b0,
   parameter bit          SDRAM_FAST_INIT  = 1'b0,
+  parameter bit          ENABLE_ICACHE    = 1'b1, // 4 KB instruction cache for flash, SDRAM and expansion bus
+  parameter bit          ENABLE_DEBUG     = 1'b1, // debug module on the UART0 pins (lockable by firmware)
   parameter string       BOOT_HEX_FILE    = ""
 ) (
   input  logic        clk_i,
@@ -147,13 +150,27 @@ module nucleus_soc_top #(
   output logic [31:0] wb_trap_tval_o
 );
 
+  // System reset: power-on reset, software/watchdog reset or debugger reset. One register
+  // drives every reset pin, so they all see a clean, glitch-free signal released on a clock
+  // edge. It has no asynchronous reset of its own (it powers up asserted) and is active-high:
+  // FPGA timing analysis follows reset-pin-to-output arcs, and this keeps them short.
+  localparam logic [15:0] MMIO_PRESENT = 16'h81FF;
+
   logic soft_reset_req;
-  wire  sys_rst_n = rst_ni & ~soft_reset_req;
+  /* verilator lint_off PROCASSINIT */   // power-up value: the only state this register needs
+  /* verilator lint_off SYNCASYNCNET */  // rst_ni is sampled here on purpose
+  logic sys_rst_q = 1'b1;
+  always_ff @(posedge clk_i) sys_rst_q <= !rst_ni || soft_reset_req;
+  /* verilator lint_on SYNCASYNCNET */
+  /* verilator lint_on PROCASSINIT */
+  wire  sys_rst_n = !sys_rst_q;
 
   // Core <-> Interconnect Wires
   logic        imem_req, imem_gnt, imem_rvalid, imem_err;
   logic [31:0] imem_addr, imem_rdata;
-  logic        dmem_req, dmem_we, dmem_lock, dmem_gnt, dmem_rvalid, dmem_err, dmem_timeout;
+  logic        icache_flush, ifb_req, ifb_gnt, ifb_rvalid, ifb_err;   // instruction side of the bus
+  logic [31:0] ifb_addr, ifb_rdata;
+  logic        dmem_req, dmem_we, dmem_lock, dmem_kill, dmem_gnt, dmem_rvalid, dmem_err, dmem_timeout;
   logic [3:0]  dmem_be;
   logic [31:0] dmem_addr, dmem_wdata, dmem_rdata;
   logic        snoop_wr_valid;
@@ -180,16 +197,27 @@ module nucleus_soc_top #(
   logic [23:0] xip_addr;
   logic [31:0] xip_rdata;
 
-  // MMIO
-  logic        uart_req, gpio_req, spi_req, i2c_req, dma_mmio_req, wdt_req, pwm_req, crc_req;
-  logic        hil_req, sysctrl_req, sysctrl_sim_exit;
-  logic        mmio_we;
-  logic [7:0]  mmio_off;
-  logic [31:0] mmio_wdata;
-  logic        uart_rvalid, gpio_rvalid, spi_rvalid, i2c_rvalid, dma_mmio_rvalid;
-  logic        wdt_rvalid, pwm_rvalid, crc_rvalid, hil_rvalid, sysctrl_rvalid;
-  logic [31:0] uart_rdata, gpio_rdata, spi_rdata, i2c_rdata, dma_mmio_rdata;
-  logic [31:0] wdt_rdata, pwm_rdata, crc_rdata, hil_rdata, sysctrl_rdata;
+  // MMIO: one request strobe and one response per 4 KB page (index n = 0xF000_n000)
+  localparam int PG_UART = 0, PG_GPIO = 1, PG_SPI = 2, PG_I2C = 3, PG_DMA = 4, PG_WDT = 5,
+                 PG_PWM  = 6, PG_CRC  = 7, PG_HIL = 8, PG_SYSCTRL = 15;
+  logic [15:0]       mmio_req, mmio_rvalid;
+  logic [15:0][31:0] mmio_rdata;
+  logic              mmio_we, sim_exit_sel;
+  logic [7:0]        mmio_off;
+  logic [31:0]       mmio_wdata;
+  for (genvar p = 9; p < 15; p++) begin : g_no_page
+    assign mmio_rvalid[p] = 1'b0;
+    assign mmio_rdata[p]  = 32'd0;
+  end
+  wire _unused_mmio = |mmio_req[14:9];
+
+  // Debug module <-> core, UART0, SYSCTRL
+  logic        dm_halt_req, dm_resume_req, dm_exec_valid, dm_exec_done, dm_exec_err, dm_data_we;
+  logic [31:0] dm_exec_instr, dm_data_wr, dm_data_rd;
+  logic [2:0]  dbg_cause;
+  logic        dm_session, dm_console_hold, dm_putc, dm_tx, dm_tx_active, dm_reset_req, dbg_lock;
+  logic [7:0]  dm_putc_data;
+  logic        uart_tx, uart_tx_busy;
 
   // Interrupts IRQ2..IRQ31
   logic        irq_uart, irq_gpio, irq_spi, irq_i2c, irq_dma, irq_wdt, irq_pwm, irq_hil;
@@ -208,7 +236,7 @@ module nucleus_soc_top #(
   };
 
   // External Bus Native <-> Bridge
-  logic        ext_req_valid, ext_req_ready, ext_we, ext_lock, ext_rsp_valid, ext_rsp_err;
+  logic        ext_abort, ext_req_valid, ext_req_ready, ext_we, ext_lock, ext_rsp_valid, ext_rsp_err;
   logic [31:0] ext_addr, ext_wdata, ext_rsp_rdata;
   logic [3:0]  ext_be;
 
@@ -227,12 +255,14 @@ module nucleus_soc_top #(
     .imem_rvalid_i     (imem_rvalid),
     .imem_rdata_i      (imem_rdata),
     .imem_err_i        (imem_err),
+    .icache_flush_o    (icache_flush),
     .dmem_req_o        (dmem_req),
     .dmem_addr_o       (dmem_addr),
     .dmem_we_o         (dmem_we),
     .dmem_be_o         (dmem_be),
     .dmem_wdata_o      (dmem_wdata),
     .dmem_lock_o       (dmem_lock),
+    .dmem_kill_o       (dmem_kill),
     .dmem_gnt_i        (dmem_gnt),
     .dmem_rvalid_i     (dmem_rvalid),
     .dmem_rdata_i      (dmem_rdata),
@@ -241,9 +271,17 @@ module nucleus_soc_top #(
     .snoop_wr_valid_i  (snoop_wr_valid),
     .snoop_wr_addr_i   (snoop_wr_addr),
     .irq_ext_i         (irq_bus),
-    .dbg_halt_req_i    (dbg_halt_req_i),
-    .dbg_resume_req_i  (dbg_resume_req_i),
+    .dbg_halt_req_i    (dbg_halt_req_i || dm_halt_req),
+    .dbg_resume_req_i  (dbg_resume_req_i || dm_resume_req),
     .dbg_halted_o      (dbg_halted_o),
+    .dbg_exec_valid_i  (dm_exec_valid),
+    .dbg_exec_instr_i  (dm_exec_instr),
+    .dbg_exec_done_o   (dm_exec_done),
+    .dbg_exec_err_o    (dm_exec_err),
+    .dbg_data_we_i     (dm_data_we),
+    .dbg_data_i        (dm_data_wr),
+    .dbg_data_o        (dm_data_rd),
+    .dbg_cause_o       (dbg_cause),
     .halted_o          (halted_o),
     .exit_code_o       (exit_code_o),
     .wb_commit_valid_o (wb_commit_valid_o),
@@ -262,26 +300,59 @@ module nucleus_soc_top #(
     .wb_trap_tval_o    (wb_trap_tval_o)
   );
 
+  // ---- Instruction Cache ----
+  generate
+    if (ENABLE_ICACHE) begin : g_icache
+      nucleus_icache u_icache (
+        .clk_i        (clk_i),
+        .rst_ni       (sys_rst_n),
+        .flush_i      (icache_flush),
+        .req_i        (imem_req),
+        .addr_i       (imem_addr),
+        .gnt_o        (imem_gnt),
+        .rvalid_o     (imem_rvalid),
+        .rdata_o      (imem_rdata),
+        .err_o        (imem_err),
+        .mem_req_o    (ifb_req),
+        .mem_addr_o   (ifb_addr),
+        .mem_gnt_i    (ifb_gnt),
+        .mem_rvalid_i (ifb_rvalid),
+        .mem_rdata_i  (ifb_rdata),
+        .mem_err_i    (ifb_err)
+      );
+    end else begin : g_no_icache
+      wire _unused_flush = icache_flush;
+      assign ifb_req     = imem_req;
+      assign ifb_addr    = imem_addr;
+      assign imem_gnt    = ifb_gnt;
+      assign imem_rvalid = ifb_rvalid;
+      assign imem_rdata  = ifb_rdata;
+      assign imem_err    = ifb_err;
+    end
+  endgenerate
+
   // ---- Interconnect ----
   nucleus_interconnect #(
     .TCM_KB           (TCM_KB),
     .ENABLE_SDRAM     (ENABLE_SDRAM),
-    .EXT_XIP_OVERRIDE (EXT_XIP_OVERRIDE)
+    .EXT_XIP_OVERRIDE (EXT_XIP_OVERRIDE),
+    .MMIO_PRESENT     (MMIO_PRESENT)
   ) u_ic (
     .clk_i              (clk_i),
     .rst_ni             (sys_rst_n),
-    .imem_req_i         (imem_req),
-    .imem_addr_i        (imem_addr),
-    .imem_gnt_o         (imem_gnt),
-    .imem_rvalid_o      (imem_rvalid),
-    .imem_rdata_o       (imem_rdata),
-    .imem_err_o         (imem_err),
+    .imem_req_i         (ifb_req),
+    .imem_addr_i        (ifb_addr),
+    .imem_gnt_o         (ifb_gnt),
+    .imem_rvalid_o      (ifb_rvalid),
+    .imem_rdata_o       (ifb_rdata),
+    .imem_err_o         (ifb_err),
     .dmem_req_i         (dmem_req),
     .dmem_addr_i        (dmem_addr),
     .dmem_we_i          (dmem_we),
     .dmem_be_i          (dmem_be),
     .dmem_wdata_i       (dmem_wdata),
     .dmem_lock_i        (dmem_lock),
+    .dmem_kill_i        (dmem_kill),
     .dmem_gnt_o         (dmem_gnt),
     .dmem_rvalid_o      (dmem_rvalid),
     .dmem_rdata_o       (dmem_rdata),
@@ -328,40 +399,13 @@ module nucleus_soc_top #(
     .xip_rvalid_i       (xip_rvalid),
     .xip_rdata_i        (xip_rdata),
     .xip_err_i          (xip_err),
-    .uart_req_o         (uart_req),
-    .gpio_req_o         (gpio_req),
-    .spi_req_o          (spi_req),
-    .i2c_req_o          (i2c_req),
-    .dma_mmio_req_o     (dma_mmio_req),
-    .wdt_req_o          (wdt_req),
-    .pwm_req_o          (pwm_req),
-    .crc_req_o          (crc_req),
-    .hil_req_o          (hil_req),
-    .sysctrl_req_o      (sysctrl_req),
-    .sysctrl_sim_exit_o (sysctrl_sim_exit),
+    .mmio_req_o         (mmio_req),
+    .sim_exit_o         (sim_exit_sel),
     .mmio_we_o          (mmio_we),
     .mmio_off_o         (mmio_off),
     .mmio_wdata_o       (mmio_wdata),
-    .uart_rvalid_i      (uart_rvalid),
-    .uart_rdata_i       (uart_rdata),
-    .gpio_rvalid_i      (gpio_rvalid),
-    .gpio_rdata_i       (gpio_rdata),
-    .spi_rvalid_i       (spi_rvalid),
-    .spi_rdata_i        (spi_rdata),
-    .i2c_rvalid_i       (i2c_rvalid),
-    .i2c_rdata_i        (i2c_rdata),
-    .dma_mmio_rvalid_i  (dma_mmio_rvalid),
-    .dma_mmio_rdata_i   (dma_mmio_rdata),
-    .wdt_rvalid_i       (wdt_rvalid),
-    .wdt_rdata_i        (wdt_rdata),
-    .pwm_rvalid_i       (pwm_rvalid),
-    .pwm_rdata_i        (pwm_rdata),
-    .crc_rvalid_i       (crc_rvalid),
-    .crc_rdata_i        (crc_rdata),
-    .hil_rvalid_i       (hil_rvalid),
-    .hil_rdata_i        (hil_rdata),
-    .sysctrl_rvalid_i   (sysctrl_rvalid),
-    .sysctrl_rdata_i    (sysctrl_rdata),
+    .mmio_rvalid_i      (mmio_rvalid),
+    .mmio_rdata_i       (mmio_rdata),
     .ext_req_valid_o    (ext_req_valid),
     .ext_req_ready_i    (ext_req_ready),
     .ext_addr_o         (ext_addr),
@@ -369,6 +413,7 @@ module nucleus_soc_top #(
     .ext_be_o           (ext_be),
     .ext_wdata_o        (ext_wdata),
     .ext_lock_o         (ext_lock),
+    .ext_abort_o        (ext_abort),
     .ext_rsp_valid_i    (ext_rsp_valid),
     .ext_rsp_rdata_i    (ext_rsp_rdata),
     .ext_rsp_err_i      (ext_rsp_err)
@@ -413,26 +458,72 @@ module nucleus_soc_top #(
   ) u_uart0 (
     .clk_i      (clk_i),
     .rst_ni     (sys_rst_n),
-    .req_i      (uart_req),
+    .req_i      (mmio_req[PG_UART]),
     .we_i       (mmio_we),
     .addr_off_i (mmio_off),
     .wdata_i    (mmio_wdata),
-    .rvalid_o   (uart_rvalid),
-    .rdata_o    (uart_rdata),
-    .uart_tx_o  (uart_tx_o),
-    .uart_rx_i  (uart_rx_i),
+    .rvalid_o   (mmio_rvalid[PG_UART]),
+    .rdata_o    (mmio_rdata[PG_UART]),
+    .uart_tx_o  (uart_tx),
+    .uart_rx_i  (uart_rx_i || dm_session),     // line looks idle while a debug session owns it
+    .tx_hold_i  (dm_console_hold),
+    .tx_busy_o  (uart_tx_busy),
+    .rx_inject_i      (dm_putc),
+    .rx_inject_data_i (dm_putc_data),
     .irq_o      (irq_uart)
   );
+
+  // ---- Debug Module (shares the UART0 pins) ----
+  assign uart_tx_o = dm_tx_active ? dm_tx : uart_tx;
+  generate
+    if (ENABLE_DEBUG) begin : g_debug
+      nucleus_debug #(
+        .CLK_FREQ_HZ (CLK_FREQ_HZ),
+        .BAUD        (DEFAULT_BAUD)
+      ) u_debug (
+        .clk_i           (clk_i),
+        .rst_por_ni      (rst_ni),
+        .lock_i          (dbg_lock),
+        .rx_i            (uart_rx_i),
+        .tx_o            (dm_tx),
+        .tx_active_o     (dm_tx_active),
+        .session_o       (dm_session),
+        .console_hold_o  (dm_console_hold),
+        .console_busy_i  (uart_tx_busy),
+        .putc_valid_o    (dm_putc),
+        .putc_data_o     (dm_putc_data),
+        .halt_req_o      (dm_halt_req),
+        .resume_req_o    (dm_resume_req),
+        .halted_i        (dbg_halted_o),
+        .core_stopped_i  (halted_o),
+        .exec_valid_o    (dm_exec_valid),
+        .exec_instr_o    (dm_exec_instr),
+        .exec_done_i     (dm_exec_done),
+        .exec_err_i      (dm_exec_err),
+        .data_we_o       (dm_data_we),
+        .data_o          (dm_data_wr),
+        .data_i          (dm_data_rd),
+        .sys_reset_req_o (dm_reset_req)
+      );
+    end else begin : g_no_debug
+      wire _unused_dm = dbg_lock | uart_tx_busy | dm_exec_done | dm_exec_err | (|dm_data_rd);
+      assign {dm_halt_req, dm_resume_req, dm_exec_valid, dm_data_we, dm_putc, dm_reset_req} = '0;
+      assign {dm_exec_instr, dm_data_wr, dm_putc_data} = '0;
+      assign {dm_session, dm_console_hold, dm_tx_active} = '0;
+      assign dm_tx = 1'b1;
+    end
+  endgenerate
+  wire _unused_dbg_cause = |dbg_cause;
 
   periph_gpio u_gpio (
     .clk_i      (clk_i),
     .rst_ni     (sys_rst_n),
-    .req_i      (gpio_req),
+    .req_i      (mmio_req[PG_GPIO]),
     .we_i       (mmio_we),
     .addr_off_i (mmio_off),
     .wdata_i    (mmio_wdata),
-    .rvalid_o   (gpio_rvalid),
-    .rdata_o    (gpio_rdata),
+    .rvalid_o   (mmio_rvalid[PG_GPIO]),
+    .rdata_o    (mmio_rdata[PG_GPIO]),
     .gpio_in_i  (gpio_in_i),
     .gpio_out_o (gpio_out_o),
     .gpio_oe_o  (gpio_oe_o),
@@ -442,12 +533,12 @@ module nucleus_soc_top #(
   periph_spi_xip u_spi0 (
     .clk_i         (clk_i),
     .rst_ni        (sys_rst_n),
-    .mmio_req_i    (spi_req),
+    .mmio_req_i    (mmio_req[PG_SPI]),
     .mmio_we_i     (mmio_we),
     .mmio_off_i    (mmio_off),
     .mmio_wdata_i  (mmio_wdata),
-    .mmio_rvalid_o (spi_rvalid),
-    .mmio_rdata_o  (spi_rdata),
+    .mmio_rvalid_o (mmio_rvalid[PG_SPI]),
+    .mmio_rdata_o  (mmio_rdata[PG_SPI]),
     .xip_req_i     (xip_req),
     .xip_we_i      (xip_we),
     .xip_addr_i    (xip_addr),
@@ -465,12 +556,12 @@ module nucleus_soc_top #(
   periph_i2c u_i2c0 (
     .clk_i         (clk_i),
     .rst_ni        (sys_rst_n),
-    .req_i         (i2c_req),
+    .req_i         (mmio_req[PG_I2C]),
     .we_i          (mmio_we),
     .addr_off_i    (mmio_off),
     .wdata_i       (mmio_wdata),
-    .rvalid_o      (i2c_rvalid),
-    .rdata_o       (i2c_rdata),
+    .rvalid_o      (mmio_rvalid[PG_I2C]),
+    .rdata_o       (mmio_rdata[PG_I2C]),
     .i2c_scl_i     (i2c_scl_i),
     .i2c_scl_o     (i2c_scl_o),
     .i2c_scl_oen_o (i2c_scl_oen_o),
@@ -483,12 +574,12 @@ module nucleus_soc_top #(
   periph_dma u_dma0 (
     .clk_i      (clk_i),
     .rst_ni     (sys_rst_n),
-    .req_i      (dma_mmio_req),
+    .req_i      (mmio_req[PG_DMA]),
     .we_i       (mmio_we),
     .addr_off_i (mmio_off),
     .wdata_i    (mmio_wdata),
-    .rvalid_o   (dma_mmio_rvalid),
-    .rdata_o    (dma_mmio_rdata),
+    .rvalid_o   (mmio_rvalid[PG_DMA]),
+    .rdata_o    (mmio_rdata[PG_DMA]),
     .m_req_o    (dma_m_req),
     .m_addr_o   (dma_m_addr),
     .m_we_o     (dma_m_we),
@@ -504,12 +595,13 @@ module nucleus_soc_top #(
   periph_wdt u_wdt (
     .clk_i           (clk_i),
     .rst_ni          (sys_rst_n),
-    .req_i           (wdt_req),
+    .freeze_i        (dbg_halted_o),
+    .req_i           (mmio_req[PG_WDT]),
     .we_i            (mmio_we),
     .addr_off_i      (mmio_off),
     .wdata_i         (mmio_wdata),
-    .rvalid_o        (wdt_rvalid),
-    .rdata_o         (wdt_rdata),
+    .rvalid_o        (mmio_rvalid[PG_WDT]),
+    .rdata_o         (mmio_rdata[PG_WDT]),
     .irq_o           (irq_wdt),
     .wdt_reset_req_o (wdt_reset_req)
   );
@@ -517,12 +609,12 @@ module nucleus_soc_top #(
   periph_timer_pwm u_timer_pwm (
     .clk_i      (clk_i),
     .rst_ni     (sys_rst_n),
-    .req_i      (pwm_req),
+    .req_i      (mmio_req[PG_PWM]),
     .we_i       (mmio_we),
     .addr_off_i (mmio_off),
     .wdata_i    (mmio_wdata),
-    .rvalid_o   (pwm_rvalid),
-    .rdata_o    (pwm_rdata),
+    .rvalid_o   (mmio_rvalid[PG_PWM]),
+    .rdata_o    (mmio_rdata[PG_PWM]),
     .pwm_o      (pwm_o),
     .irq_o      (irq_pwm)
   );
@@ -530,23 +622,23 @@ module nucleus_soc_top #(
   periph_crc_trng u_crc_trng (
     .clk_i      (clk_i),
     .rst_ni     (sys_rst_n),
-    .req_i      (crc_req),
+    .req_i      (mmio_req[PG_CRC]),
     .we_i       (mmio_we),
     .addr_off_i (mmio_off),
     .wdata_i    (mmio_wdata),
-    .rvalid_o   (crc_rvalid),
-    .rdata_o    (crc_rdata)
+    .rvalid_o   (mmio_rvalid[PG_CRC]),
+    .rdata_o    (mmio_rdata[PG_CRC])
   );
 
   periph_hil_link u_hil_link (
     .clk_i          (clk_i),
     .rst_ni         (sys_rst_n),
-    .req_i          (hil_req),
+    .req_i          (mmio_req[PG_HIL]),
     .we_i           (mmio_we),
     .addr_off_i     (mmio_off),
     .wdata_i        (mmio_wdata),
-    .rvalid_o       (hil_rvalid),
-    .rdata_o        (hil_rdata),
+    .rvalid_o       (mmio_rvalid[PG_HIL]),
+    .rdata_o        (mmio_rdata[PG_HIL]),
     .hil_tx_clk_o   (hil_tx_clk_o),
     .hil_tx_data_o  (hil_tx_data_o),
     .hil_tx_valid_o (hil_tx_valid_o),
@@ -560,19 +652,25 @@ module nucleus_soc_top #(
     .CLK_FREQ_HZ  (CLK_FREQ_HZ),
     .TCM_KB       (TCM_KB),
     .ENABLE_FPU   (ENABLE_FPU),
-    .ENABLE_SDRAM (ENABLE_SDRAM)
+    .ENABLE_SDRAM (ENABLE_SDRAM),
+    .ENABLE_DEBUG  (ENABLE_DEBUG),
+    .ENABLE_ICACHE (ENABLE_ICACHE),
+    .MMIO_PRESENT  (MMIO_PRESENT)
   ) u_sysctrl (
     .clk_i            (clk_i),
     .rst_por_ni       (rst_ni),
     .board_id_i       (board_id_i),
     .wdt_reset_req_i  (wdt_reset_req),
-    .req_i            (sysctrl_req),
+    .dbg_reset_req_i  (dm_reset_req),
+    .dbg_session_i    (dm_session),
+    .dbg_lock_o       (dbg_lock),
+    .req_i            (mmio_req[PG_SYSCTRL]),
     .we_i             (mmio_we),
-    .is_sim_exit_i    (sysctrl_sim_exit),
+    .is_sim_exit_i    (sim_exit_sel),
     .addr_off_i       (mmio_off),
     .wdata_i          (mmio_wdata),
-    .rvalid_o         (sysctrl_rvalid),
-    .rdata_o          (sysctrl_rdata),
+    .rvalid_o         (mmio_rvalid[PG_SYSCTRL]),
+    .rdata_o          (mmio_rdata[PG_SYSCTRL]),
     .soft_reset_req_o (soft_reset_req),
     .sim_exit_valid_o (sim_exit_valid_o),
     .sim_exit_code_o  (sim_exit_code_o)
@@ -642,6 +740,7 @@ module nucleus_soc_top #(
         .rst_ni          (sys_rst_n),
         .req_valid_i     (ext_req_valid),
         .req_ready_o     (ext_req_ready),
+        .abort_i         (ext_abort),
         .addr_i          (ext_addr),
         .we_i            (ext_we),
         .be_i            (ext_be),
@@ -689,6 +788,7 @@ module nucleus_soc_top #(
         .rst_ni      (sys_rst_n),
         .req_valid_i (ext_req_valid),
         .req_ready_o (ext_req_ready),
+        .abort_i     (ext_abort),
         .addr_i      (ext_addr),
         .we_i        (ext_we),
         .be_i        (ext_be),

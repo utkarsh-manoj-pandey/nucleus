@@ -16,6 +16,7 @@ module periph_wdt #(
 ) (
   input  logic        clk_i,
   input  logic        rst_ni,
+  input  logic        freeze_i,        // stop counting: the core is halted by a debugger
 
   // Register Bus Interface (0xF000_5000)
   input  logic        req_i,
@@ -80,7 +81,7 @@ module periph_wdt #(
       end
 
       // Countdown & Expiration
-      if (en_q && (rst_pulse_q == 3'd0)) begin
+      if (en_q && (rst_pulse_q == 3'd0) && !freeze_i) begin
         if (count_q == prewarn_thresh && (prewarn_thresh != 32'd0)) begin
           prewarn_pend_q <= 1'b1;
         end

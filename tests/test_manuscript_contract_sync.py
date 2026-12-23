@@ -10,7 +10,7 @@ import pytest
 
 
 NUCLEUS_ROOT = Path(__file__).resolve().parent.parent
-MANUSCRIPT_DIR = Path(os.environ.get("MANUSCRIPT_DIR", "/home/utkarsh/manuscript"))
+MANUSCRIPT_DIR = Path(os.environ.get("MANUSCRIPT_DIR", Path(__file__).resolve().parents[2] / "manuscript"))
 
 
 def _import_manuscript():
@@ -99,3 +99,21 @@ def test_sw_headers_and_linker_script_in_sync() -> None:
     assert (sw_inc / "ms32_abi.h").read_text(encoding="utf-8") == exp_abi
     assert (sw_inc / "ms32_intrinsics.h").read_text(encoding="utf-8") == exp_intr
     assert (sw_inc / "nucleus_tang_primer_25k.ld").read_text(encoding="utf-8") == exp_ld
+
+
+def test_register_reference_matches_manuscript_spec() -> None:
+    """The exception and CSR chapters are generated: run `make sync` when this fails."""
+    _import_manuscript()
+    sys.path.insert(0, str(NUCLEUS_ROOT / "scripts"))
+    import json
+
+    import sync_manuscript as sync
+
+    spec = json.loads((MANUSCRIPT_DIR / "spec" / "ms32_isa.json").read_text(encoding="utf-8"))
+    text = sync.REGISTER_REFERENCE.read_text(encoding="utf-8")
+    generated = text.split(sync.GEN_BEGIN)[1].split(sync.GEN_END)[0].strip()
+    assert generated == sync.render_register_chapters(spec)
+    # Values that are Nucleus's own choice must match the RTL
+    core = (NUCLEUS_ROOT / "rtl" / "core" / "ms32_core.sv").read_text(encoding="utf-8")
+    assert "IMPL_ID_VAL = 32'h4E55_0100" in core
+    assert "EXT_MASK_VAL = ENABLE_FPU ? 32'h0000_007F : 32'h0000_003F" in core

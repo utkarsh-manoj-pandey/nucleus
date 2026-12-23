@@ -1,24 +1,39 @@
-# Nucleus — Verification & Sign-off
+# Nucleus verification report
 
-This document records **how Nucleus is verified, what has actually been run, and every
-defect that verification found**. Each claim names the command that reproduces it.
+**Applies to:** Nucleus v3.0 (2026-12-23)
 
-## 1. The verification stack
+How Nucleus is tested, what was run on this revision, every defect that testing found, and what
+is still untested. Each result names the command that reproduces it.
 
-| Layer | What it proves | Command | Status |
-| :--- | :--- | :--- | :--- |
-| ISA contract sync | RTL decode package, reference decoder, SVA and C/LD headers are generated from `manuscript/spec/ms32_isa.json` (MS32 v1.0.1) | `make sync`, `pytest tests/test_manuscript_contract_sync.py` | PASS |
-| Verilator lint | `-Wall` clean on `nucleus_soc_top` | `make lint` | PASS (0 warnings) |
-| **Lockstep co-simulation** | Every retired instruction of the RTL matches the Manuscript golden ISS bit for bit | `make regress`, `make fuzz SEEDS=200` | PASS (see §3) |
-| Formal (SymbiYosys) | Decoder invariants + MPU LOCK/priority (k-induction proof); CLIC masking + crossbar mutual exclusion (proof) | `make formal` | PASS (4/4: 2 BMC, 2 unbounded proofs) |
-| Peripheral bench | UART, GPIO, SPI/XIP, I²C, DMA, WDT, PWM, CRC, HIL, SYSCTRL self-checks | `make sim_periph` | PASS in CI |
-| Golden-ISS firmware tests | Boot ROM flash boot, CRC fallback, serial boot (good image, bad CRC + retry, out-of-bounds header), ISA diagnostic | `pytest tests/test_bootrom_and_firmware.py` | PASS (6/6) |
-| Serial loader end to end | `scripts/nucleus_load.py` image → boot ROM serial path → program runs and echoes input (golden ISS) | see FPGA guide §5 | PASS |
-| FPGA implementation | Synthesis, place & route, timing, bitstream for GW5A-LV25MG121 | `make oss_gowin` | PASS at 12.5 MHz SoC clock (16.69 MHz achieved); 50 MHz not yet closed |
-| Hardware | Real Tang Primer 25K boards | `make flash`, `make load` | **Not yet run on hardware** |
+**Nothing in this report was run on a physical board.** The results are simulation, formal proof
+and FPGA builds that meet timing.
 
-Toolchain used for every result here: OSS CAD Suite 2026-12-21 (Verilator 5.055, Icarus
-Verilog, Yosys + yosys-slang, nextpnr-himbaechel, SymbiYosys with Z3), Python 3.14.
+## 1. Results
+
+All of these ran on 2026-12-23 on the sources of this revision, with no failure.
+
+| Check | Command | Result |
+| :--- | :--- | :--- |
+| Lockstep, default options | `run_regression.py --fuzz-seeds 100 --storm-seeds 40` | 154 of 154 programs |
+| Lockstep, 2-cycle multiplier | `run_regression.py --mul-fast` | 46 of 46 |
+| Lockstep, AXI4-Lite bus | `run_regression.py --axi` | 46 of 46 |
+| Lockstep, programs in SDRAM | `run_regression.py --sdram` | 46 of 46 |
+| Lockstep, FPU against exact arithmetic | `run_regression.py --fpu` | 32 of 32 |
+| Proofs | `make formal` | 6 of 6 |
+| Virtual board: loader, debugger, bus errors | `pytest tests/test_debug_link.py` | 9 of 9 tests |
+| Virtual board: secure boot, 16 kinds of forged image refused | `pytest tests/test_secure_boot.py` | 9 of 9 tests |
+| Boot ROM on the golden model, ISA contract, structure, C syntax | `pytest` on the other three files | 14 of 14 tests |
+| SDRAM controller, 3 clocks and 3 clock delays | `make sim_sdram` | 9 of 9 |
+| Peripherals and bus bridges | `make sim_periph` | pass |
+| Two SoCs over the HIL-Link | `make sim_hil` | pass |
+| Lint, Verilator `-Wall` | `make lint` | no warnings |
+| Tang Primer 25K bitstream | `make oss_gowin` | 25 MHz met: 26.0 MHz reached |
+| The same with the SDRAM controller | `SDRAM=1 build_oss_gw5a.sh` | 25 MHz met: 26.2 MHz reached |
+| ULX3S 85F bitstream | `make ulx3s` | 25 MHz met: 28.6 MHz reached |
+
+
+Tools: OSS CAD Suite 2026-12-21 (Verilator 5.055, Icarus Verilog, Yosys with yosys-slang,
+nextpnr, SymbiYosys with Z3 and Bitwuzla), Python 3.14.
 
 ## 2. Lockstep co-simulation: how it works and why
 
@@ -39,42 +54,75 @@ Free-running log comparison, which the previous flow used, cannot work: the gold
 advances `time` once per instruction while the RTL counts real cycles, so the first timer
 interrupt would diverge even on a correct core.
 
+### Storms
+
+A correct program must give the same result however often it is disturbed. For the storm runs the
+testbench adds, at random moments, interrupts, debugger halts and resumes, and wait states on the
+expansion bus. The program and the golden model are unchanged, and every retired instruction must still
+match. This is what found F-22 and F-23.
+
+### Floating point
+
+The golden model computes `F` instructions with the host's floating point. It ignores the
+rounding mode, does not set the inexact and underflow flags for ordinary operations, and copies
+the host's NaN bit patterns. It is therefore no reference for an FPU. With `--fpu`, the checker
+takes the results from [fp_reference.py](../scripts/fp_reference.py) instead, which computes every
+operation exactly with rational numbers and rounds once, as IEEE 754 defines it. That reference
+agreed with the host's hardware on 268 980 cases in the default rounding mode.
+
 ## 3. Regression content
 
-`scripts/run_regression.py` builds the Verilator SoC model once and runs, in parallel:
+`scripts/run_regression.py` builds the SoC once and runs, in parallel:
 
-| Program | Purpose | Retirements |
-| :--- | :--- | ---: |
-| `sw/tests/isa/trap_csr_priv.s` | INV-4, C-03, C-06, C-08, C-09, C-10, C-13, C-15, C-17: illegal encodings, misaligned accesses, CSR existence/RO/privilege order, WPRI masks, VTBASE WARL, MPU LOCK, SYSCALL/BREAK, LR/SC reservation rules, User-mode privilege violations, AUTO_SP_SWAP, exec/load/store triggers (48 traps) | 627 |
-| `sw/tests/isa/irq_wfi_timer.s` | Software IRQ, priority threshold, vectored mode, C-01 WFI wake with IE=0, 64-bit timer, timer IRQ from User mode with stack swap | 242 |
-| `sw/tests/isa/mpu_isolation.s` | User R/W/X/USER isolation, region-0 priority override, KMPU_EN with/without BG_KERN_RWX, LOCK, MPU_CFG fault logging, misalign-before-MPU priority | 203 |
-| `sw/tests/isa/alu_dsp_edges.s` | All 144 pairs of 12 corner operands (0, ±1, INT_MIN, INT_MAX, 0x8000, …) through every I/B/M/Zfx operation, accumulator chains, bitfield edges | 9 103 |
-| `sw/tests/soc_isa_diag.s` | SoC self-check (M, B, Zfx, atomics, MPU, AUTO_SP) | 464 |
-| Manuscript demos | `hello_uart`, `dsp_fir_demo`, `rtos_preempt_demo` (timer preemption), `boot_rom_xip` | 53–1 255 |
-| `bootrom_flash_boot` | The real Stage-0 ROM on the RTL: banner, header and bounds checks, CRC-32 over XIP from the testbench flash, copy to TCM, jump, run | 2 494 |
-| `manuscript fuzz --seed N` | Constrained-random programs, 1 500 instructions each | ~550 each |
+| Program | Purpose |
+| :--- | :--- |
+| `trap_csr_priv.s` | Illegal encodings, misaligned accesses, CSR existence, access and privilege order, reserved fields, MPU lock, `syscall`/`break`, reservation rules, User-mode violations, stack switch, triggers (48 traps) |
+| `fetch_misalign.s` | `EXC_INSTR_MISALIGN` for every unaligned offset; `jalr` alignment |
+| `irq_wfi_timer.s` | Software interrupt, priority threshold, vectored mode, `wfi` with interrupts off, 64-bit timer, timer interrupt from User mode |
+| `mpu_isolation.s` | User isolation, region priority, Kernel enforcement, lock, fault logging |
+| `alu_dsp_edges.s` | All 144 pairs of 12 corner operands through every I, B, M and Zfx operation |
+| `constant_time.s` | 24 operations take the same number of cycles for all 144 operand pairs |
+| `slow_load_use.s` | A value loaded from slow memory, used at once by every multi-cycle unit |
+| `fencei_smc.s` | Self-modifying code in cached memory with `fence.i` |
+| `soc_isa_diag.s` | Self-check of the whole SoC |
+| Manuscript demos | `hello_uart`, `dsp_fir_demo`, `rtos_preempt_demo`, `boot_rom_xip` |
+| `bootrom_flash_boot` | The real boot ROM boots an image from flash |
+| `manuscript fuzz --seed N` | Constrained-random programs |
+| storms | Random programs under interrupts, debug halts and bus wait states |
 
-Results at sign-off of this revision:
+Variants: `--mul-fast` (2-cycle multiplier), `--axi` (external memory over AXI4-Lite with random
+delays and a protocol checker), `--sdram` (the SDRAM controller and a memory model, with programs
+running from SDRAM), `--fpu` (random floating-point programs). `make regress_variants` runs all four.
 
-* `make regress` with 60 fuzz seeds (directed + demos + boot ROM + fuzz): **70 / 70 pass**.
-* 200 additional fuzz seeds: **200 / 200 pass**.
-* `run_regression.py --mul-fast` (the 2-cycle multiplier used with hard-DSP flows): **pass**.
-* CI runs the directed suite, the demos and 100 fuzz seeds on every push.
+### Outside the golden model
+
+Some things the golden model cannot check, because it has a flat memory and no pins:
+
+| Test | What it checks |
+| :--- | :--- |
+| `make sim_periph` | Each peripheral's registers and pins, and both bus bridges |
+| `make sim_sdram` | The SDRAM controller at 12.5, 25 and 50 MHz against [sdram_model.sv](../tb/sdram_model.sv), which checks the command order and the timing values from the Winbond W9825G6KH-6 data sheet, with the memory's clock pin 0, 3 and 8 ns late |
+| `make sim_hil` | Two SoCs with slightly different clocks talking over the HIL-Link |
+| `tests/test_debug_link.py` | The real loader and debugger on the virtual board; bus errors and dead addresses, by load, store and fetch: the right trap each time, and never a hang |
+| `tests/test_secure_boot.py` | Signed, unsigned and forged images on the virtual board; the LMS code against the RFC 8554 test vector |
 
 ## 4. Formal verification
 
-| Deck | Properties | Mode |
-| :--- | :--- | :--- |
-| `formal/nucleus_decoder.sby` | 0x00000000 and 0xFFFFFFFF decode illegal; r0 never written; never GPR+FPR write together; non-atomic ops never read+write; illegal ops suppress every write enable; MPU LOCK freezes BASE and LIMIT; region 0 decides permission when it matches | BMC depth 20 + k-induction proof |
-| `formal/nucleus_clic_interconnect.sby` | No interrupt request when PSW.IE=0; DMEM and DMA grants mutually exclusive; DMA held off during a locked AMO; no DMA snoop without a DMA write | BMC depth 20 + k-induction proof |
+`make formal` runs each deck as a bounded check and as an unbounded proof (k-induction).
 
-The decoder properties are generated by Manuscript (`manuscript gen-headers`) as immediate
-assertions so that every open-source and commercial tool accepts them.
+| Deck | What it proves |
+| :--- | :--- |
+| `nucleus_decoder` | `0x00000000` and `0xFFFFFFFF` are illegal; `r0` is never written; an illegal instruction enables no write; a locked MPU region cannot change; the lowest matching region decides |
+| `nucleus_clic` | No interrupt is requested with `PSW.IE = 0` or for a line that is not enabled and pending; its priority is above the threshold, and no other active line has a higher one |
+| `nucleus_interconnect` | CPU data and DMA are never granted together; an atomic operation shuts DMA out; a cancelled access reaches no target; at most one peripheral is selected, and only one that exists; every access is answered within the timeout; no answer goes to a master that did not ask |
+
+The interconnect proof uses a short timeout so that the solver can see one expire. The logic does
+not depend on the value.
 
 ## 5. Findings log
 
-Every defect below was found by running the flows in this document, fixed, and is now
-covered by a test that fails without the fix.
+Every defect below was found by the flows in this document and fixed. F-01 to F-20 were fixed in
+v2.0, the rest in v3.0.
 
 | ID | Area | Defect | Impact | Fix | Covered by |
 | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -98,6 +146,23 @@ covered by a test that fails without the fix.
 | F-18 | Tooling | `build_oss_gw5a.sh` exited 0 when nextpnr failed | CI would report a failed build as success | Explicit error propagation | CI |
 | F-19 | Boot ROM | Stack hard-coded at 0x1001_8000 (96 KB) and `halt` on empty flash | Bus fault on 64 KB builds; a fresh board could not be used | TCM size read from SYSCTRL; serial boot fallback | `test_bootrom_and_firmware.py` |
 | F-20 | Documentation | `CRC_TRNG` was described as a TRNG; it is an xorshift64 PRNG with no physical entropy | Insecure if used for keys | Documented as a PRNG; seed from an external entropy source for anything secret | — |
+| F-21 | Interconnect | A jump to an expansion bus that does not answer, or a second access to it after a timeout, waited forever | **The CPU hung** until reset | Every access is bounded; the bridges recover from a transfer that never ends | `make formal` (bounded response), `test_debug_link.py` |
+| F-22 | Core | A value loaded from slow memory and used by the very next `mul`, `div` or `macc` was copied before it arrived | **Wrong results, silently.** TCM loads were not affected | Multi-cycle units wait for the load | `slow_load_use`, storms |
+| F-23 | Core / debug | Halting and resuming at the wrong moment could corrupt a result | Debugging changed what a program did | New halt logic shared with interrupts | storms with debug halts |
+| F-24 | Core | An interrupt during a divide waited for it to finish | 57 cycles of latency; clause C-02 allows much less | The operation is abandoned and run again: 3 cycles | storms with interrupts |
+| F-25 | Boot ROM / security | The CRC was checked in flash, then the image was read from flash again to copy it | An image that changed in between would have run unchecked | Copy first, check the copy | `test_secure_boot.py`, `test_bootrom_and_firmware.py` |
+| F-26 | Boot ROM / security | An image as large as the TCM overwrote the ROM's stack before it was checked | A rejected image could have taken control | The return address stays in a register | boot ROM tests |
+| F-27 | FPU | A result used by the next FP instruction was read from the register file too early | Wrong results | Forwarding | `--fpu` |
+| F-28 | FPU | `fsqrt` exponent, products of subnormals, `x - x` in the default mode, `fclass(+inf)`, all rounding modes but one, overflow and NaN flags | 12 of 22 test groups failed | Corrected against exact arithmetic | `--fpu` |
+| F-29 | Formal | The interrupt priority property was described but never asserted | A proof was claimed that did not exist | Asserted and proved | `make formal` |
+| F-30 | FPGA | nextpnr gives a wire next to the chip's global-reset cell to two nets, depending on the seed | Some seeds could not be routed | Two flip-flops without a reset are placed there | board builds |
+| F-31 | Documentation | The register reference had wrong names, reset values and trap values | Misleading for programmers | Generated from the ISA specification | `test_manuscript_contract_sync.py` |
+| F-32 | SDRAM controller | It accepted a request while still busy with the one before, and then forgot it | The CPU waited until the bus timeout | Accept only when idle | `make sim_sdram`, `--sdram` |
+| F-33 | SDRAM controller | Read data was sampled a cycle late for the clock the board gives the memory | **Every read was wrong**: 745 of 745 in the bench | Sampled on the falling clock edge | `make sim_sdram`, `--sdram` |
+| F-34 | Board / SDRAM | The memory's two byte-mask pins were not connected | Byte and halfword stores would have damaged their neighbours | Connected to L8 and L7 | `test_rtl_structural_hygiene.py`, pin review (§6) |
+| F-35 | SDRAM controller | The power-up delay was 192 µs instead of 200 µs at 12.5 MHz | Below the data sheet's minimum | Calculated exactly | `make sim_sdram` |
+| F-36 | Board / SDRAM | The memory's clock left the chip through ordinary logic, which the chip's clock divider cannot reach | With `SDRAM=1` the open-source flow never finished: the router repeated itself forever, with every seed | An output DDR cell (`ODDR`) drives the pin; the build script notices a stuck router | board build with `SDRAM=1` |
+| F-37 | Tools | The serial loader lost console text that arrived together with the debugger's last reply | The first characters of the output were missing | All bytes are kept | `test_debug_link.py` |
 
 ## 6. Board pin provenance (Tang Primer 25K Dock)
 
@@ -106,16 +171,28 @@ Sipeed's own constraint files ([TangPrimer-25K-example](https://github.com/sipee
 `UART/simple_uart`, `litex`, `pmod_led`) and the LiteX board definition
 ([litex-boards](https://github.com/litex-hub/litex-boards): `sipeed_tang_primer_25k.py`,
 `extensions/sipeed.py`). Clock E2, reset button H11, UART B3/C3, LEDs E8/D7, flash
-E6/E7/D6/E5/D5/E4, PMOD J4/J5/J6 and the J3 SDRAM header all agree between the two.
+E6/E7/D6/E5/D5/E4 and PMOD J4/J5/J6 agree between the two. The SDRAM pins on J3 come from the LiteX
+file, whose module definition also gives the two byte-mask pins.
 
-## 7. What is not yet verified
+The ULX3S pins come from the board's own constraint file
+([ulx3s_v20.lpf](https://github.com/emard/ulx3s)).
 
-* **Real hardware.** No bitstream from this revision has run on a physical board yet.
-  Bring-up steps are in [FPGA_BRINGUP_AND_HIL_GUIDE.md](FPGA_BRINGUP_AND_HIL_GUIDE.md).
-* **F extension in lockstep.** `ENABLE_FPU=1` is not part of the regression; the golden
-  model computes in host double precision and has not been shown to be bit-exact for
-  every rounding mode, and the FPU does not fit the GW5A-25 alongside the rest of the SoC.
-* **Hardware debug halt (trigger ACTION=1, DCSR.STEP)** is not cosimulated; only the
-  `EXC_BREAKPOINT` path is.
-* **Bus faults** (unmapped addresses, timeouts) are not cosimulated because the golden ISS
-  models a flat memory.
+## 7. What is not verified
+
+* **Physical boards.** No bitstream of any revision has run on a board as far as this report
+  knows. Pins, clocks, reset, the flash and SDRAM modules, and the USB bridge are checked only
+  against documentation. Bring-up steps are in
+  [FPGA_BRINGUP_AND_HIL_GUIDE.md](FPGA_BRINGUP_AND_HIL_GUIDE.md).
+* **The Gowin IDE flow.** `build_gowin.tcl` lists the right files but was not run, because the vendor tool is not
+  installed here.
+* **The FPU on an FPGA.** `ENABLE_FPU=1` is checked in simulation only. Its size and speed were not
+  measured.
+* **Bus errors in lockstep.** The golden model has a flat memory. They are covered by the proof and
+  by a virtual-board test instead.
+* **SDRAM on hardware.** The memory model was written for this project from data sheet values. It is not the
+  vendor's, and delays on the real board are an assumption (0 to 8 ns).
+* **Security by outsiders.** No independent review. See the limits in [SECURITY.md](SECURITY.md).
+* **Coverage numbers.** Neither code coverage nor functional coverage is measured.
+
+Open points for the Manuscript specification: the wording of `bfexts` for fields that run past bit
+31 (F-12), and the floating-point semantics of the golden model (§2).

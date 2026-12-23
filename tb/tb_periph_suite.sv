@@ -31,7 +31,8 @@ module tb_periph_suite;
   periph_uart #(.CLK_FREQ_HZ(50_000_000), .DEFAULT_BAUD(5_000_000)) u_uart (
     .clk_i(clk), .rst_ni(sys_rst_n), .req_i(uart_req), .we_i(uart_we),
     .addr_off_i(uart_off), .wdata_i(uart_wd), .rvalid_o(uart_rv), .rdata_o(uart_rd),
-    .uart_tx_o(uart_tx), .uart_rx_i(1'b1), .irq_o(uart_irq)
+    .uart_tx_o(uart_tx), .uart_rx_i(1'b1), .irq_o(uart_irq),
+    .tx_hold_i(1'b0), .tx_busy_o(), .rx_inject_i(1'b0), .rx_inject_data_i(8'd0)
   );
 
   // ---- 2. GPIO ----
@@ -49,7 +50,7 @@ module tb_periph_suite;
   logic [7:0]  wdt_off = 8'd0;
   logic [31:0] wdt_wd = 32'd0, wdt_rd;
   periph_wdt #(.DEFAULT_LOAD(32'd20)) u_wdt (
-    .clk_i(clk), .rst_ni(sys_rst_n), .req_i(wdt_req), .we_i(wdt_we),
+    .clk_i(clk), .rst_ni(sys_rst_n), .freeze_i(1'b0), .req_i(wdt_req), .we_i(wdt_we),
     .addr_off_i(wdt_off), .wdata_i(wdt_wd), .rvalid_o(wdt_rv), .rdata_o(wdt_rd),
     .irq_o(wdt_irq), .wdt_reset_req_o(wdt_rst_req)
   );
@@ -88,11 +89,12 @@ module tb_periph_suite;
   );
 
   // ---- 7. SYSCTRL ----
-  logic        sys_req = 1'b0, sys_we = 1'b0, sys_rv, soft_rst_req, sim_exit_v;
+  logic        sys_req = 1'b0, sys_we = 1'b0, sys_rv, soft_rst_req, sim_exit_v, dbg_lock;
   logic [7:0]  sys_off = 8'd0;
   logic [31:0] sys_wd = 32'd0, sys_rd, sim_exit_c;
   periph_sysctrl #(.CLK_FREQ_HZ(50_000_000), .TCM_KB(96)) u_sys (
     .clk_i(clk), .rst_por_ni(rst_por_n), .board_id_i(8'h25), .wdt_reset_req_i(wdt_rst_req),
+    .dbg_reset_req_i(1'b0), .dbg_session_i(1'b0), .dbg_lock_o(dbg_lock),
     .req_i(sys_req), .we_i(sys_we), .is_sim_exit_i(1'b0),
     .addr_off_i(sys_off), .wdata_i(sys_wd), .rvalid_o(sys_rv), .rdata_o(sys_rd),
     .soft_reset_req_o(soft_rst_req), .sim_exit_valid_o(sim_exit_v), .sim_exit_code_o(sim_exit_c)

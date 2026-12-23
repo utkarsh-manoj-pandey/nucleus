@@ -1,7 +1,9 @@
 // =============================================================================
 // Nucleus 32-bit CPU SoC - SYSCTRL & Simulation Exit (0xF000_F000 / 0xF000_0FFC)
-// Exposes BOARD_ID, CLK_FREQ_HZ, RESET_CAUSE (POR/SOFT/WDT), SOFT_RESET,
-// SOC_CAPABILITY, UPTIME_US monotonic microsecond counter, & retention SCRATCH
+// Exposes BOARD_ID, CLK_FREQ_HZ, RESET_CAUSE (POR/SOFT/WDT/DEBUG), SOFT_RESET,
+// SOC_CAPABILITY, UPTIME_US monotonic microsecond counter, retention SCRATCH,
+// DEBUG_CTRL (0x1C: [0] LOCK, sticky until power-on reset; [1] session open, read-only)
+// and PERIPH_MAP (0x20: bit n = MMIO page 0xF000_n000 is on-chip)
 // License: Solderpad Hardware License v2.1 (SPDX: Apache-2.0 WITH SHL-2.1)
 // =============================================================================
 
@@ -12,12 +14,18 @@ module periph_sysctrl #(
   parameter int unsigned CLK_FREQ_HZ  = 50_000_000,
   parameter int          TCM_KB       = 96,
   parameter bit          ENABLE_FPU   = 1'b0,
-  parameter bit          ENABLE_SDRAM = 1'b0
+  parameter bit          ENABLE_SDRAM = 1'b0,
+  parameter bit          ENABLE_DEBUG = 1'b1,
+  parameter bit          ENABLE_ICACHE = 1'b1,
+  parameter logic [15:0] MMIO_PRESENT = 16'h81FF
 ) (
   input  logic        clk_i,
   input  logic        rst_por_ni,
   input  logic [7:0]  board_id_i,
   input  logic        wdt_reset_req_i,
+  input  logic        dbg_reset_req_i,
+  input  logic        dbg_session_i,
+  output logic        dbg_lock_o,
 
   // SYSCTRL MMIO (0xF000_F000) + SIM_EXIT (0xF000_0FFC)
   input  logic        req_i,
@@ -36,11 +44,13 @@ module periph_sysctrl #(
   localparam logic [31:0] SOFT_RESET_MAGIC = 32'h5253_5431; // "RST1"
   localparam int unsigned CYCLES_PER_US    = (CLK_FREQ_HZ >= 1_000_000) ? (CLK_FREQ_HZ / 1_000_000) : 1;
 
-  // Capability Word: [31:24]="N", [23:16]="1", [10]=CRC, [9]=PWM, [8]=WDT, [7]=SDRAM, [6]=FPU, [5:0]=TCM_KB/4
+  // Capability Word: [31:24]="N", [23:16]="1", [12]=I-cache, [11]=debug link, [10]=CRC, [9]=PWM, [8]=WDT, [7]=SDRAM, [6]=FPU, [5:0]=TCM_KB/4
   localparam logic [31:0] SOC_CAP_WORD = {
     8'h4E,
     8'h31,
-    5'd0,
+    3'd0,
+    ENABLE_ICACHE,
+    ENABLE_DEBUG,
     1'b1,
     1'b1,
     1'b1,
@@ -52,9 +62,10 @@ module periph_sysctrl #(
   logic [1:0]  reset_cause_q;
   logic [2:0]  soft_rst_cnt_q;
   logic [31:0] us_div_cnt_q, uptime_us_q, scratch_q;
-  logic        wdt_req_d_q;
+  logic        wdt_req_d_q, dbg_lock_q;
 
   assign soft_reset_req_o = (soft_rst_cnt_q != 3'd0);
+  assign dbg_lock_o       = dbg_lock_q || !ENABLE_DEBUG;
 
   always_ff @(posedge clk_i or negedge rst_por_ni) begin
     if (!rst_por_ni) begin
@@ -64,6 +75,7 @@ module periph_sysctrl #(
       uptime_us_q      <= 32'd0;
       scratch_q        <= 32'd0;
       wdt_req_d_q      <= 1'b0;
+      dbg_lock_q       <= 1'b0;
       rvalid_o         <= 1'b0;
       rdata_o          <= 32'd0;
       sim_exit_valid_o <= 1'b0;
@@ -79,6 +91,11 @@ module periph_sysctrl #(
       if (wdt_reset_req_i && !wdt_req_d_q) begin
         reset_cause_q  <= 2'd2; // Watchdog hardware reset cause (persists across reset pulse)
         soft_rst_cnt_q <= 3'd4; // Clean glitch-free 4-cycle system reset pulse
+      end
+
+      if (dbg_reset_req_i) begin
+        reset_cause_q  <= 2'd3; // Reset requested over the debug link
+        soft_rst_cnt_q <= 3'd4;
       end
 
       // Microsecond uptime counter
@@ -98,6 +115,8 @@ module periph_sysctrl #(
           8'h10: rdata_o <= SOC_CAP_WORD;
           8'h14: rdata_o <= uptime_us_q;
           8'h18: rdata_o <= scratch_q;
+          8'h1C: rdata_o <= {29'd0, ENABLE_DEBUG, dbg_session_i, dbg_lock_o};
+          8'h20: rdata_o <= {16'd0, MMIO_PRESENT};
           default: rdata_o <= 32'd0;
         endcase
       end else if (req_i && !we_i && is_sim_exit_i) begin
@@ -115,6 +134,8 @@ module periph_sysctrl #(
           soft_rst_cnt_q <= 3'd4;
         end else if (addr_off_i == 8'h18) begin
           scratch_q <= wdata_i;
+        end else if ((addr_off_i == 8'h1C) && wdata_i[0]) begin
+          dbg_lock_q <= 1'b1;       // one-way: only a power-on reset clears it
         end
       end
     end

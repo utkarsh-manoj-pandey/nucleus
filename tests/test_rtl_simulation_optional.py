@@ -32,8 +32,12 @@ def test_rtl_lockstep_regression_when_verilator_installed() -> None:
     )
 
 
-@pytest.mark.parametrize("deck", ["nucleus_decoder.sby", "nucleus_clic_interconnect.sby"])
-def test_formal_when_sby_installed(deck: str) -> None:
+@pytest.mark.parametrize("deck", ["nucleus_decoder", "nucleus_clic", "nucleus_interconnect"])
+@pytest.mark.parametrize("task", ["bmc", "prove"])
+def test_formal_when_sby_installed(deck: str, task: str) -> None:
     if shutil.which("sby") is None:
         pytest.skip("SymbiYosys (sby) is not installed in PATH")
-    subprocess.run(["sby", "-f", str(NUCLEUS_ROOT / "formal" / deck)], cwd=NUCLEUS_ROOT, check=True)
+    work = NUCLEUS_ROOT / "build" / "formal" / f"pytest_{deck}_{task}"
+    work.parent.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["sby", "-f", "-d", str(work), str(NUCLEUS_ROOT / "formal" / f"{deck}.sby"), task],
+                   cwd=NUCLEUS_ROOT, check=True)

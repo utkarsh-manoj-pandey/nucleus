@@ -2,6 +2,12 @@
 // Nucleus 32-bit CPU SoC - 16-bit SDR SDRAM Controller (0x2000_0000 window)
 // Targets 40-pin Sipeed Tang Primer 25K Dock 32 MB SDRAM Expansion Module
 // Splits 32-bit Nucleus bus requests into 2 x 16-bit SDRAM beats with DQM
+//
+// The clock pin of the SDRAM must be driven with the INVERTED clk_i, best through an output DDR
+// cell: commands then change half a cycle before the chip samples them. Read data (CAS latency 2)
+// is captured on the falling edge of clk_i, the chip's own clock edge, which tolerates a slow
+// clock pin. The byte masks must be connected: byte and halfword stores need them.
+// tb/tb_sdram.sv checks all this against the data sheet timing (make sim_sdram).
 // License: Solderpad Hardware License v2.1 (SPDX: Apache-2.0 WITH SHL-2.1)
 // =============================================================================
 
@@ -48,7 +54,7 @@ module periph_sdram_ctrl #(
   localparam logic [3:0] CMD_REFRESH   = 4'b0001;
   localparam logic [3:0] CMD_LOAD_MODE = 4'b0000;
 
-  localparam int unsigned INIT_WAIT_CYC = SIM_FAST_INIT ? 16 : ((CLK_FREQ_HZ / 1000000) * 200);
+  localparam int unsigned INIT_WAIT_CYC = SIM_FAST_INIT ? 16 : (CLK_FREQ_HZ / 5000 + 1)  /* 200 us */;
   localparam int unsigned REF_INT_CYC   = (CLK_FREQ_HZ / 1000000) * 7; // ~7.8us per row
 
   typedef enum logic [3:0] {
@@ -75,7 +81,9 @@ module periph_sdram_ctrl #(
   logic [3:0]   lat_be_q;
   logic [25:0]  lat_addr_q;
   logic [31:0]  lat_wdata_q;
-  logic [15:0]  rd_lo_q;
+  logic [15:0]  rd_lo_q, dq_neg_q;
+
+  always_ff @(negedge clk_i) dq_neg_q <= sdram_dq_i;
 
   // Address decode for 32 MB (256 Mbit, 13 row, 9 col, 2 bank, 16-bit word)
   wire [1:0]  req_ba  = lat_addr_q[24:23];
@@ -84,7 +92,7 @@ module periph_sdram_ctrl #(
 
   assign {sdram_cs_no, sdram_ras_no, sdram_cas_no, sdram_we_no} = cmd_q;
   assign sdram_cke_o = 1'b1;
-  assign gnt_o       = (state_q == ST_IDLE) && !ref_pending_q;
+  assign gnt_o       = (state_q == ST_IDLE) && !ref_pending_q && (wait_cnt_q == 16'd0);
 
   always_ff @(posedge clk_i or negedge rst_ni) begin
     if (!rst_ni) begin
@@ -199,12 +207,12 @@ module periph_sdram_ctrl #(
           end
 
           ST_RD_WAIT: begin
-            rd_lo_q <= sdram_dq_i;
+            rd_lo_q <= dq_neg_q;
             state_q <= ST_PRE;
           end
 
           ST_PRE: begin
-            rdata_o    <= {sdram_dq_i, rd_lo_q};
+            rdata_o    <= {dq_neg_q, rd_lo_q};
             rvalid_o   <= 1'b1;
             wait_cnt_q <= 16'd1;
             state_q    <= ST_IDLE;

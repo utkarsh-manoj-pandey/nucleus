@@ -27,6 +27,9 @@ module ms32_fpu #(
   // FPR read port for FSW (ID/EX) and WB write port (FLW or FPU ops)
   output logic [31:0] fs1_data_o,
   output logic [31:0] fs2_data_o,
+  input  logic        mem_fpr_we_i,     // result of the previous instruction, still in MEM
+  input  logic [4:0]  mem_fpr_waddr_i,
+  input  logic [31:0] mem_fpr_wdata_i,
   input  logic        wb_fpr_we_i,
   input  logic [4:0]  wb_fpr_waddr_i,
   input  logic [31:0] wb_fpr_wdata_i,
@@ -45,9 +48,9 @@ module ms32_fpu #(
     if (!ENABLE_FPU) begin : g_no_fpu
       wire _unused_clk   = clk_i;
       wire _unused_rst   = rst_ni;
-      wire _unused_req   = req_valid_i | mem_stall_i | kill_i | wb_fpr_we_i;
-      wire _unused_addrs = (|funct11_i) | (|fs1_addr_i) | (|fs2_addr_i) | (|wb_fpr_waddr_i);
-      wire _unused_data  = (|gpr_a_i) | (|rm_i) | (|wb_fpr_wdata_i);
+      wire _unused_req   = req_valid_i | mem_stall_i | kill_i | wb_fpr_we_i | mem_fpr_we_i;
+      wire _unused_addrs = (|funct11_i) | (|fs1_addr_i) | (|fs2_addr_i) | (|wb_fpr_waddr_i) | (|mem_fpr_waddr_i);
+      wire _unused_data  = (|gpr_a_i) | (|rm_i) | (|wb_fpr_wdata_i) | (|mem_fpr_wdata_i);
       assign fs1_data_o   = 32'h0000_0000;
       assign fs2_data_o   = 32'h0000_0000;
       assign busy_o       = 1'b0;
@@ -73,10 +76,12 @@ module ms32_fpu #(
         end
       end
 
-      assign fs1_data_o = (wb_fpr_we_i && (wb_fpr_waddr_i == fs1_addr_i))
-                          ? wb_fpr_wdata_i : fpr_mem[fs1_addr_i];
-      assign fs2_data_o = (wb_fpr_we_i && (wb_fpr_waddr_i == fs2_addr_i))
-                          ? wb_fpr_wdata_i : fpr_mem[fs2_addr_i];
+      assign fs1_data_o = (mem_fpr_we_i && (mem_fpr_waddr_i == fs1_addr_i)) ? mem_fpr_wdata_i :
+                          (wb_fpr_we_i && (wb_fpr_waddr_i == fs1_addr_i))   ? wb_fpr_wdata_i  :
+                          fpr_mem[fs1_addr_i];
+      assign fs2_data_o = (mem_fpr_we_i && (mem_fpr_waddr_i == fs2_addr_i)) ? mem_fpr_wdata_i :
+                          (wb_fpr_we_i && (wb_fpr_waddr_i == fs2_addr_i))   ? wb_fpr_wdata_i  :
+                          fpr_mem[fs2_addr_i];
 
       wire [31:0] fa = fs1_data_o;
       wire [31:0] fb = fs2_data_o;
@@ -96,6 +101,22 @@ module ms32_fpu #(
       wire a_nan  = (ea == 8'hFF) && (ma != 23'd0);
       wire b_nan  = (eb == 8'hFF) && (mb != 23'd0);
       wire a_sub  = (ea == 8'h00) && (ma != 23'd0);
+      wire a_snan = a_nan && !ma[22];
+      wire b_snan = b_nan && !mb[22];
+      wire [4:0] snan_flg = {a_snan || b_snan, 4'b0000};     // a signalling NaN operand raises NV
+
+      // Significands with the leading 1 always in bit 23 (subnormals shifted up, exponent
+      // adjusted), so products, quotients and roots keep full precision for every input
+      function automatic logic [4:0] fn_lzc24(input logic [23:0] m);
+        fn_lzc24 = 5'd0;
+        for (int k = 0; k < 24; k++) if (m[k]) fn_lzc24 = 5'(23 - k);
+      endfunction
+      wire [4:0]  na_lz = (ea == 8'd0) ? fn_lzc24({1'b0, ma}) : 5'd0;
+      wire [4:0]  nb_lz = (eb == 8'd0) ? fn_lzc24({1'b0, mb}) : 5'd0;
+      wire [23:0] na_w  = {ea != 8'd0, ma} << na_lz;
+      wire [23:0] nb_w  = {eb != 8'd0, mb} << nb_lz;
+      wire signed [9:0] ea_w = ((ea == 8'd0) ? 10'sd1 : $signed({2'b00, ea})) - $signed({5'd0, na_lz});
+      wire signed [9:0] eb_w = ((eb == 8'd0) ? 10'sd1 : $signed({2'b00, eb})) - $signed({5'd0, nb_lz});
 
       wire both_zero = a_zero && b_zero;
       wire [30:0] mag_a = fa[30:0];
@@ -105,12 +126,15 @@ module ms32_fpu #(
                            sa ? (mag_a > mag_b) : (mag_a < mag_b);
       wire a_eq_b_no_nan = both_zero || (fa == fb);
 
-      // ---- Normalize 28-bit mantissa (bit 26 = 1.xxx, [25:3]=frac, [2:0]=GRS) & RNE ----
+      // ---- Normalize the 28-bit mantissa (bit 26 = 1.xxx, [25:3] = frac, [2:0] = GRS) and
+      //      round it. rm: 0 RNE, 1 RTZ, 2 RDN, 3 RUP, 4 RMM (reserved values act as RNE).
+      //      Underflow is detected before rounding ----
       function automatic void fn_pack_f32(
         input  logic        sign_in,
         input  logic signed [9:0] exp_in,
         input  logic [27:0] mant_in,
         input  logic        sticky_extra,
+        input  logic [2:0]  rm_in,
         output logic [31:0] f32_out,
         output logic [4:0]  flags_out
       );
@@ -119,7 +143,7 @@ module ms32_fpu #(
         logic        stky_loc;
         logic [4:0]  lzc;
         logic [9:0]  sh;
-        logic        guard, round_b, sticky, round_up;
+        logic        guard, round_b, sticky, round_up, tiny;
         logic [24:0] rounded;
         logic [7:0]  exp_f;
         int          k, s;
@@ -170,6 +194,7 @@ module ms32_fpu #(
               e = 10'sd0;
             end
 
+            tiny    = !m[26];
             guard   = m[2];
             round_b = m[1];
             sticky  = m[0] | stky_loc;
@@ -177,7 +202,14 @@ module ms32_fpu #(
               flags_out[0] = 1'b1; // NX
             end
 
-            round_up = guard && (round_b || sticky || m[3]);
+            case (rm_in)
+              3'd1:    round_up = 1'b0;
+              3'd2:    round_up = sign_in && (guard || round_b || sticky);
+              3'd3:    round_up = !sign_in && (guard || round_b || sticky);
+              3'd4:    round_up = guard;
+              default: round_up = guard && (round_b || sticky || m[3]);
+            endcase
+            flags_out[1] = tiny && flags_out[0];   // UF
             rounded  = {1'b0, m[26:3]} + {24'd0, round_up};
             if (rounded[24]) begin
               rounded = {1'b0, rounded[24:1]};
@@ -185,12 +217,15 @@ module ms32_fpu #(
             end
 
             if (e >= 10'sd255) begin
-              f32_out      = {sign_in, 8'hFF, 23'd0};
+              // Rounding toward zero (or away from the infinity's side) stops at the largest number
+              if ((rm_in == 3'd1) || ((rm_in == 3'd2) && !sign_in) || ((rm_in == 3'd3) && sign_in))
+                f32_out    = {sign_in, 8'hFE, 23'h7F_FFFF};
+              else
+                f32_out    = {sign_in, 8'hFF, 23'd0};
               flags_out[2] = 1'b1; // OF
               flags_out[0] = 1'b1; // NX
-            end else if ((e == 10'sd0) && (rounded[23] == 1'b0)) begin
+            end else if (!rounded[23]) begin
               f32_out = {sign_in, 8'h00, rounded[22:0]};
-              if (flags_out[0]) flags_out[1] = 1'b1; // UF
             end else begin
               exp_f   = (e == 10'sd0) ? 8'd1 : e[7:0];
               f32_out = {sign_in, exp_f, rounded[22:0]};
@@ -213,8 +248,8 @@ module ms32_fpu #(
         else if (a_zero && sa)                        fclass_mask[3] = 1'b1;
         else if (a_zero && !sa)                       fclass_mask[4] = 1'b1;
         else if (a_sub && !sa)                        fclass_mask[5] = 1'b1;
-        else if (!a_nan && !a_zero && !a_sub && !sa)  fclass_mask[6] = 1'b1;
         else if (a_inf && !sa)                        fclass_mask[7] = 1'b1;
+        else if (!a_nan && !a_zero && !a_sub && !sa)  fclass_mask[6] = 1'b1;
         else if (a_nan && !ma[22])                    fclass_mask[8] = 1'b1;
         else if (a_nan && ma[22])                     fclass_mask[9] = 1'b1;
 
@@ -229,10 +264,20 @@ module ms32_fpu #(
           F11_FMV_X_W:  comb_gpr = fa;
           F11_FMV_W_X:  comb_fpr = gpr_a_i;
           F11_FCLASS_S: comb_gpr = {22'd0, fclass_mask};
-          F11_FEQ_S:    comb_gpr = {31'd0, (!a_nan && !b_nan && a_eq_b_no_nan)};
-          F11_FLT_S:    comb_gpr = {31'd0, (!a_nan && !b_nan && a_lt_b_no_nan)};
-          F11_FLE_S:    comb_gpr = {31'd0, (!a_nan && !b_nan && (a_lt_b_no_nan || a_eq_b_no_nan))};
+          F11_FEQ_S: begin
+            comb_gpr   = {31'd0, (!a_nan && !b_nan && a_eq_b_no_nan)};
+            comb_flags = snan_flg;
+          end
+          F11_FLT_S: begin
+            comb_gpr   = {31'd0, (!a_nan && !b_nan && a_lt_b_no_nan)};
+            comb_flags = {a_nan || b_nan, 4'b0000};
+          end
+          F11_FLE_S: begin
+            comb_gpr   = {31'd0, (!a_nan && !b_nan && (a_lt_b_no_nan || a_eq_b_no_nan))};
+            comb_flags = {a_nan || b_nan, 4'b0000};
+          end
           F11_FMIN_S: begin
+            comb_flags = snan_flg;
             if (a_nan && b_nan) comb_fpr = QNAN_F32;
             else if (a_nan)     comb_fpr = fb;
             else if (b_nan)     comb_fpr = fa;
@@ -240,6 +285,7 @@ module ms32_fpu #(
             else                comb_fpr = a_lt_b_no_nan ? fa : fb;
           end
           F11_FMAX_S: begin
+            comb_flags = snan_flg;
             if (a_nan && b_nan) comb_fpr = QNAN_F32;
             else if (a_nan)     comb_fpr = fb;
             else if (b_nan)     comb_fpr = fa;
@@ -289,6 +335,7 @@ module ms32_fpu #(
 
         if (a_nan || b_nan) begin
           addsub_res = QNAN_F32;
+          addsub_flg = snan_flg;
         end else if (a_inf && b_inf) begin
           if (sa != add_eff_sb) begin
             addsub_res = QNAN_F32;
@@ -301,7 +348,9 @@ module ms32_fpu #(
         end else if (b_inf) begin
           addsub_res = {add_eff_sb, 8'hFF, 23'd0};
         end else if (a_zero && b_zero) begin
-          addsub_res = {(sa & add_eff_sb), 31'd0};
+          addsub_res = {(sa == add_eff_sb) ? sa : (rm_i == 3'd2), 31'd0};
+        end else if ((sa != add_eff_sb) && (mag_a == mag_b)) begin
+          addsub_res = {(rm_i == 3'd2), 31'd0};            // x - x is +0, or -0 when rounding down
         end else begin
           if (add_diff >= 10'sd28) begin
             add_stky  = (add_sml_m != 28'd0);
@@ -322,14 +371,13 @@ module ms32_fpu #(
               add_sum_m = add_sum_m - 28'd1;
             end
           end
-          fn_pack_f32(add_res_sign, add_e_big, add_sum_m, add_stky, addsub_res, addsub_flg);
+          fn_pack_f32(add_res_sign, add_e_big, add_sum_m, add_stky, rm_i, addsub_res, addsub_flg);
         end
       end
 
       // FMUL combinational kernel
       logic        mul_sign, mul_stky;
-      logic [23:0] mul_ma24, mul_mb24;
-      logic signed [9:0] mul_ea_eff, mul_eb_eff, mul_esum;
+      logic signed [9:0] mul_esum;
       logic [47:0] mul_prod48;
       logic [27:0] mul_m28;
 
@@ -337,17 +385,14 @@ module ms32_fpu #(
         mul_sign   = sa ^ sb;
         mul_res    = QNAN_F32;
         mul_flg    = 5'd0;
-        mul_ma24   = (ea == 8'd0) ? {1'b0, ma} : {1'b1, ma};
-        mul_mb24   = (eb == 8'd0) ? {1'b0, mb} : {1'b1, mb};
-        mul_ea_eff = (ea == 8'd0) ? 10'sd1 : $signed({2'b00, ea});
-        mul_eb_eff = (eb == 8'd0) ? 10'sd1 : $signed({2'b00, eb});
-        mul_esum   = mul_ea_eff + mul_eb_eff - 10'sd127;
-        mul_prod48 = mul_ma24 * mul_mb24;
+        mul_esum   = ea_w + eb_w - 10'sd127;
+        mul_prod48 = na_w * nb_w;
         mul_m28    = 28'd0;
         mul_stky   = 1'b0;
 
         if (a_nan || b_nan) begin
           mul_res = QNAN_F32;
+          mul_flg = snan_flg;
         end else if ((a_inf && b_zero) || (b_inf && a_zero)) begin
           mul_res = QNAN_F32;
           mul_flg = 5'b10000;
@@ -364,7 +409,7 @@ module ms32_fpu #(
             mul_m28  = {1'b0, mul_prod48[46:20]};
             mul_stky = (mul_prod48[19:0] != 20'd0);
           end
-          fn_pack_f32(mul_sign, mul_esum, mul_m28, mul_stky, mul_res, mul_flg);
+          fn_pack_f32(mul_sign, mul_esum, mul_m28, mul_stky, rm_i, mul_res, mul_flg);
         end
       end
 
@@ -421,7 +466,7 @@ module ms32_fpu #(
             end
           end else begin
             if (cvt_exp_unb >= 9'sd31) begin
-              cvt_flg[4]  = 1'b1;
+              cvt_flg[4]  = !(fa == 32'hCF00_0000);        // -2^31 itself is in range
               cvt_gpr_res = sa ? 32'h8000_0000 : 32'h7FFF_FFFF;
             end else begin
               cvt_rsh     = 5'(31 - cvt_exp_unb[4:0]);
@@ -444,7 +489,7 @@ module ms32_fpu #(
             cvt_norm_i = cvt_abs_i << cvt_lzc;
             cvt_eout   = 10'sd127 + (10'sd31 - $signed({5'd0, cvt_lzc}));
             cvt_m28    = {1'b0, cvt_norm_i[31:5]};
-            fn_pack_f32(cvt_neg, cvt_eout, cvt_m28, (cvt_norm_i[4:0] != 5'd0), cvt_fpr_res, cvt_flg);
+            fn_pack_f32(cvt_neg, cvt_eout, cvt_m28, (cvt_norm_i[4:0] != 5'd0), rm_i, cvt_fpr_res, cvt_flg);
           end
         end
       end
@@ -459,6 +504,7 @@ module ms32_fpu #(
 
       fpu_state_t  fstate_q;
       logic [10:0] f11_q;
+      logic [2:0]  rm_q;
       logic [4:0]  iter_cnt_q;
       logic [31:0] res_fpr_q, res_gpr_q;
       logic [4:0]  res_flg_q;
@@ -468,10 +514,6 @@ module ms32_fpu #(
       logic [27:0] div_rem_q, div_den_q, div_quot_q;
       logic [28:0] sqrt_rad_q, sqrt_root_q, sqrt_rem_q;
 
-      wire [23:0] na_w = (ea == 8'd0) ? {1'b0, ma} : {1'b1, ma};
-      wire [23:0] nb_w = (eb == 8'd0) ? {1'b0, mb} : {1'b1, mb};
-      wire signed [9:0] ea_w = (ea == 8'd0) ? 10'sd1 : $signed({2'b00, ea});
-      wire signed [9:0] eb_w = (eb == 8'd0) ? 10'sd1 : $signed({2'b00, eb});
       wire signed [9:0] e_unb_w = ea_w - 10'sd127;
 
       // Iterative step combinational signals
@@ -489,14 +531,15 @@ module ms32_fpu #(
       logic [4:0]  sqrt_pk_flg;
 
       always_comb begin
-        fn_pack_f32(iter_sign_q, iter_exp_q, div_next_q, (div_next_r != 28'd0), div_pk_f, div_pk_flg);
-        fn_pack_f32(1'b0, iter_exp_q, {1'b0, sqrt_root_q[25:0], sqrt_ge}, (sqrt_next_rem != 29'd0), sqrt_pk_f, sqrt_pk_flg);
+        fn_pack_f32(iter_sign_q, iter_exp_q, div_next_q, (div_next_r != 28'd0), rm_q, div_pk_f, div_pk_flg);
+        fn_pack_f32(1'b0, iter_exp_q, {1'b0, sqrt_root_q[25:0], sqrt_ge}, (sqrt_next_rem != 29'd0), rm_q, sqrt_pk_f, sqrt_pk_flg);
       end
 
       always_ff @(posedge clk_i or negedge rst_ni) begin
         if (!rst_ni) begin
           fstate_q    <= FPU_IDLE;
           f11_q       <= 11'd0;
+          rm_q        <= 3'd0;
           iter_cnt_q  <= 5'd0;
           res_fpr_q   <= 32'd0;
           res_gpr_q   <= 32'd0;
@@ -530,15 +573,16 @@ module ms32_fpu #(
                 end
               end else if (req_valid_i && is_iter_fop) begin
                 f11_q <= funct11_i;
+                rm_q  <= rm_i;
                 if (is_fdiv) begin
                   if (a_nan || b_nan) begin
                     fstate_q  <= FPU_DONE;
                     res_fpr_q <= QNAN_F32;
-                    res_flg_q <= 5'd0;
+                    res_flg_q <= snan_flg;
                   end else if (b_zero) begin
                     fstate_q  <= FPU_DONE;
                     res_fpr_q <= a_zero ? QNAN_F32 : {sa ^ sb, 8'hFF, 23'd0};
-                    res_flg_q <= a_zero ? 5'b10000 : 5'b01000;
+                    res_flg_q <= a_zero ? 5'b10000 : a_inf ? 5'b00000 : 5'b01000;
                   end else if (a_inf && b_inf) begin
                     fstate_q  <= FPU_DONE;
                     res_fpr_q <= QNAN_F32;
@@ -564,8 +608,8 @@ module ms32_fpu #(
                   if (a_nan) begin
                     fstate_q  <= FPU_DONE;
                     res_fpr_q <= QNAN_F32;
-                    res_flg_q <= 5'd0;
-                  end else if (a_zero || a_inf) begin
+                    res_flg_q <= {a_snan, 4'b0000};
+                  end else if (a_zero || (a_inf && !sa)) begin
                     fstate_q  <= FPU_DONE;
                     res_fpr_q <= fa;
                     res_flg_q <= 5'd0;
@@ -576,7 +620,7 @@ module ms32_fpu #(
                   end else begin
                     iter_sign_q <= 1'b0;
                     iter_exp_q  <= (e_unb_w >>> 1) + 10'sd127;
-                    sqrt_rad_q  <= e_unb_w[0] ? {2'b00, na_w, 3'b000} : {3'b000, na_w, 2'b00};
+                    sqrt_rad_q  <= e_unb_w[0] ? {na_w, 5'd0} : {1'b0, na_w, 4'd0};   // integer part in [28:27]
                     sqrt_root_q <= 29'd0;
                     sqrt_rem_q  <= 29'd0;
                     iter_cnt_q  <= 5'd26;
@@ -628,7 +672,6 @@ module ms32_fpu #(
         end
       end
 
-      wire _unused_rm = ^rm_i;
       assign busy_o = ((fstate_q == FPU_IDLE) && req_valid_i && (is_2c_fop || is_iter_fop))
                       || (fstate_q == FPU_ITER);
 

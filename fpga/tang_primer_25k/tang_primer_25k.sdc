@@ -1,6 +1,6 @@
 # =============================================================================
 # Nucleus 32-bit CPU SoC - Tang Primer 25K Dock timing constraints (Gowin IDE flow)
-# Target: GW5A-LV25MG121NC1/I0 @ 50 MHz (the open-source flow uses --freq 50)
+# Target: GW5A-LV25MG121NC1/I0 (the open-source flow does not read this file: it takes --freq)
 # =============================================================================
 
 # 50 MHz on-board oscillator (20.000 ns)

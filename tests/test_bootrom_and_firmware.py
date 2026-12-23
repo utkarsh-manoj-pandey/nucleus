@@ -9,7 +9,7 @@ import pytest
 
 
 NUCLEUS_ROOT = Path(__file__).resolve().parent.parent
-MANUSCRIPT_DIR = Path(os.environ.get("MANUSCRIPT_DIR", "/home/utkarsh/manuscript"))
+MANUSCRIPT_DIR = Path(os.environ.get("MANUSCRIPT_DIR", Path(__file__).resolve().parents[2] / "manuscript"))
 
 
 def _get_manuscript_tools():
@@ -50,7 +50,7 @@ def test_stage0_bootrom_primary_flash_boot() -> None:
 
     res = sim.run(max_steps=10_000)
     assert res.halted and res.exit_code == 0
-    assert "Stage-0 Boot ROM v2.0 Board=0x00" in res.uart_output
+    assert "Stage-0 Boot ROM v3.0 Board=0x00" in res.uart_output
     assert "Verified flash image -> jumping to TCM" in res.uart_output
     assert sim.gpr[20] == 0x321  # s6 set by relocated ITCM image
     assert sim.memory.read_u32(0xF000000C) == 50_000_000 // 115_200
